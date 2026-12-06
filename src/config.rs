@@ -50,7 +50,9 @@ pub const SCHED_BINS: &[&str] = &["crontab", "at", "atq", "atrm", "batch", "atd"
 pub const KEEP_TIMERS: &[&str] = &["logrotate.timer", "systemd-tmpfiles-clean.timer", "fstrim.timer"];
 pub const CRITICAL_PACKAGES: &[&str] = &["openssh-server", "openssh-client", "openssh-sftp-server", "sudo", "login", "passwd", "util-linux", "coreutils",
     "bash", "libc6", "apt", "dpkg", "libpam-modules", "libpam-modules-bin", "libpam-runtime", "libpam0g", "libpam-krb5", "libpam-sss", "libnss-sss",
-    "krb5-user", "libkrb5-3", "sssd", "sssd-common", "postfix", "postfix-ldap", "dovecot-core", "dovecot-imapd", "dovecot-pop3d", "dovecot-ldap", "systemd", "openssl"];
+    "krb5-user", "libkrb5-3", "sssd", "sssd-common", "postfix", "postfix-ldap", "dovecot-core", "dovecot-imapd", "dovecot-pop3d", "dovecot-ldap", "systemd", "openssl",
+    "grub-common", "grub2-common", "grub-pc", "grub-pc-bin", "grub-efi-amd64", "grub-efi-amd64-bin", "grub-efi-amd64-signed", "shim-signed",
+    "initramfs-tools", "initramfs-tools-core", "linux-base", "kmod", "busybox-initramfs"];
 /// "module", "what it mitigates". sctp_diag precedes sctp so it unloads first. Temporary (cleared on reboot).
 pub const LPE_MODULES: &[(&str, &str)] = &[
     ("algif_aead", "Copy Fail CVE-2026-31431"),
@@ -68,3 +70,14 @@ pub const LPE_MODULES: &[(&str, &str)] = &[
 ];
 /// Paths a legitimate process never runs from.
 pub const SUSPECT_EXE_DIRS: &[&str] = &["/tmp/", "/var/tmp/", "/dev/shm/", "/home/", "/run/user/"];
+/// Everything update-initramfs copies or reads. A content hash of these is the "inputs unchanged" test.
+pub const INITRAMFS_INPUTS: &[&str] = &["/etc/initramfs-tools", "/usr/share/initramfs-tools", "/etc/modprobe.d", "/etc/modules", "/etc/modules-load.d",
+    "/etc/crypttab", "/etc/fstab", "/etc/mdadm", "/etc/udev/rules.d"];
+/// Baseline copies. All must agree (or match --baseline-sha256) for the baseline to be trusted.
+pub const BASELINE_COPIES: &[&str] = &["/var/lib/paranoia/state.tsv", "/var/backups/paranoia/state.tsv", "/boot/.paranoia-state.tsv",
+    "/root/.paranoia/state.tsv", "/usr/local/share/paranoia/state.tsv"];
+/// Unpackaged files here feed the boot chain (initramfs hooks, grub scripts).
+pub const BOOT_INPUT_DIRS: &[&str] = &["/etc/initramfs-tools", "/usr/share/initramfs-tools", "/usr/lib/initramfs-tools", "/etc/grub.d"];
+/// Trees swept for attacker-set +i/+a at startup (and every --watch cycle). Each root is walked within its own filesystem.
+pub const IMMUTABLE_SWEEP: &[&str] = &["/etc", "/root", "/home", "/boot", "/usr", "/opt", "/srv", "/var/lib/dpkg", "/var/lib/apt", "/var/spool", "/var/www", "/var/backups"];
+pub const RW_MOUNTS: &[&str] = &["/", "/boot", "/usr", "/etc", "/var", "/home", "/root", "/opt"];

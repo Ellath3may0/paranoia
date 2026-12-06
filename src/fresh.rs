@@ -1,0 +1,175 @@
+//! "Is the expensive work needed?" Verdicts rest on content hashes and a baseline taken right after our own
+//! last rebuild. File mtimes are never trusted: obvious time-stomping signs force the slow path (and a warning).
+use crate::{cmd, config as cf, ctx::Ctx, pkg, steps::persist, util};
+use std::{collections::BTreeMap, fs, os::unix::fs::MetadataExt, time::{SystemTime, UNIX_EPOCH}};
+
+/// key<TAB>hash baseline written after a successful rebuild, kept in several places. On load the copies are
+/// cross-checked (and matched to --baseline-sha256 if given); disagreement means no baseline, so we rebuild.
+pub struct State(BTreeMap<String, String>);
+impl State {
+    fn parse(t: &str) -> BTreeMap<String, String> { t.lines().filter_map(|l| l.split_once('\t').map(|(k, v)| (k.to_string(), v.to_string()))).collect() }
+
+    pub fn load(c: &Ctx) -> Self {
+        let found: Vec<(&str, String, String)> = cf::BASELINE_COPIES.iter()
+            .filter_map(|p| { let t = fs::read_to_string(p).ok()?; Some((*p, pkg::sha256_bytes(t.as_bytes()), t)) }).collect();
+        if found.is_empty() { return Self(BTreeMap::new()); }
+        let missing: Vec<&str> = cf::BASELINE_COPIES.iter().copied().filter(|p| !found.iter().any(|f| f.0 == *p)).collect();
+        if !missing.is_empty() { c.warn(format!("BASELINE: {} of {} copies missing (deleted, or first run after install): {}", missing.len(), cf::BASELINE_COPIES.len(), missing.join(" "))); }
+        let chosen: Option<&(&str, String, String)> = if let Some(pin) = &c.baseline_pin {
+            let m = found.iter().find(|f| f.1 == *pin);
+            if m.is_none() { c.warn("BASELINE: NO stored copy matches the pinned --baseline-sha256, treating the baseline as tampered or replaced"); }
+            m
+        } else {
+            let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+            for f in &found { *counts.entry(f.1.as_str()).or_default() += 1; }
+            let (top, n) = counts.iter().max_by_key(|x| *x.1).map(|(h, n)| (*h, *n)).unwrap();
+            if counts.len() > 1 { c.warn(format!("BASELINE: copies DISAGREE (possible tampering): {}", found.iter().map(|f| format!("{}={}", f.0, &f.1[..12])).collect::<Vec<_>>().join(" "))); }
+            if n * 2 > found.len() || counts.len() == 1 { found.iter().find(|f| f.1 == top) }
+            else { c.warn("BASELINE: no majority among copies, ignoring them"); None }
+        };
+        if found.len() == 1 && c.baseline_pin.is_none() { c.warn("BASELINE: only one copy exists, it cannot be cross-checked"); }
+        match chosen { Some(f) => Self(Self::parse(&f.2)), None => Self(BTreeMap::new()) }
+    }
+    pub fn get(&self, k: &str) -> Option<&String> { self.0.get(k) }
+    pub fn set(&mut self, k: String, v: String) { self.0.insert(k, v); }
+
+    /// Write every copy (immutable bit set, best effort) and report the fingerprint for offline recording.
+    pub fn save(&self, c: &Ctx) {
+        let t: String = self.0.iter().map(|(k, v)| format!("{k}\t{v}\n")).collect();
+        let mut ok = 0;
+        for p in cf::BASELINE_COPIES {
+            if let Some(d) = std::path::Path::new(p).parent() { if !d.exists() { let _ = fs::create_dir_all(d); util::chmod(d, 0o700); } }
+            if util::write_file(p, &t, 0o600).is_ok() { util::chattr(p, true); ok += 1; }
+        }
+        let fp = pkg::sha256_bytes(t.as_bytes());
+        c.warn(format!("BASELINE: wrote {ok}/{} copies. Record this fingerprint OFF this machine: {fp}  (verify next run with --baseline-sha256={fp})", cf::BASELINE_COPIES.len()));
+    }
+}
+
+fn hash_file(p: &str) -> Option<String> { pkg::sha256_file(p) }
+
+/// One hash over (relative path, content hash) of every file under the given paths.
+fn hash_tree(paths: &[&str]) -> String {
+    let mut lines = vec![];
+    for p in paths {
+        let files = if fs::symlink_metadata(p).map_or(false, |m| m.is_dir()) { util::walk(p) } else { vec![std::path::PathBuf::from(p)] };
+        for f in files {
+            let s = f.to_string_lossy().into_owned();
+            if fs::symlink_metadata(&s).is_err() { continue; }
+            lines.push(format!("{s}={}", hash_file(&s).unwrap_or_else(|| "-".into())));
+        }
+    }
+    lines.sort();
+    pkg::sha256_bytes(lines.join("\n").as_bytes())
+}
+
+/// Signs that timestamps were forged. For files WE generate (initrd, grub.cfg), where mtime should be
+/// close to ctime and birth time. ctime cannot be set from userland, so a gap exposes utimensat/touch -d.
+pub fn stomp_signs(path: &str) -> Vec<String> {
+    let Ok(m) = fs::symlink_metadata(path) else { return vec![] };
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let (mt, ct) = (m.mtime(), m.ctime());
+    let mut v = vec![];
+    if mt > now + 60 { v.push("mtime is in the future".to_string()); }
+    if ct > now + 60 { v.push("ctime is in the future".into()); }
+    if m.mtime_nsec() == 0 { v.push("mtime has zero nanoseconds (typical of touch -d)".into()); }
+    if ct - mt > 120 { v.push(format!("ctime is {}s newer than mtime (metadata changed after the last write)", ct - mt)); }
+    if let Ok(b) = m.created() { if let Ok(d) = b.duration_since(UNIX_EPOCH) { if mt + 120 < d.as_secs() as i64 { v.push("mtime predates the file's creation".into()); } } }
+    v
+}
+
+fn initrds() -> Vec<String> {
+    util::files_in("/boot").into_iter()
+        .filter(|p| p.file_name().map_or(false, |n| n.to_string_lossy().starts_with("initrd.img-")) && fs::symlink_metadata(p).map_or(false, |m| m.is_file()))
+        .map(|p| p.display().to_string()).collect()
+}
+
+fn initramfs(c: &Ctx) {
+    let mut st = State::load(c);
+    let imgs = initrds();
+    let inputs = hash_tree(cf::INITRAMFS_INPUTS);
+    let mut why: Vec<String> = vec![];
+    if imgs.is_empty() { why.push("no initrd images found".into()); }
+    match st.get("initrd-inputs") {
+        None => why.push("no baseline from a previous run".into()),
+        Some(h) if *h != inputs => why.push("initramfs inputs (hooks, modprobe.d, crypttab, ...) changed since the last rebuild".into()),
+        _ => {}
+    }
+    for i in &imgs {
+        let h = hash_file(i).unwrap_or_default();
+        match st.get(&format!("initrd:{i}")) {
+            Some(b) if *b != h => { c.warn(format!("BOOT: {i} changed since the last trusted rebuild (package triggers or tampering), rebuilding")); why.push(format!("{i} content changed")); }
+            None => why.push(format!("{i} has no baseline")),
+            _ => {}
+        }
+        let s = stomp_signs(i);
+        if !s.is_empty() { c.warn(format!("BOOT: time-stomp signs on {i}: {}", s.join("; "))); why.push(format!("{i} timestamps look forged")); }
+    }
+    if why.is_empty() { c.log("initramfs matches the last trusted rebuild and its inputs are unchanged, update-initramfs skipped"); return; }
+    c.log(&format!("update-initramfs needed: {}", why.join("; ")));
+    // before overwriting it, inspect the initrd we are about to replace: this is the only chance to see tampering in it
+    let cur = format!("/boot/initrd.img-{}", util::read("/proc/sys/kernel/osrelease").trim());
+    if std::path::Path::new(&cur).exists() { inspect_initrd(c, &cur); }
+    let o = cmd::run_t("update-initramfs", &["-u", "-k", "all"], 900);
+    c.log(&o.text);
+    if !o.ok { c.warn("update-initramfs failed (baseline not updated)"); return; }
+    for i in initrds() { if let Some(h) = hash_file(&i) { st.set(format!("initrd:{i}"), h); } }
+    st.set("initrd-inputs".into(), inputs);
+    st.save(c);
+}
+
+/// Generate a fresh grub.cfg to a temp file and compare content. Differs (or timestamps forged) means regenerate.
+fn grub(c: &Ctx) {
+    let cfg = "/boot/grub/grub.cfg";
+    if cmd::find("grub-mkconfig").is_none() { c.log(&cmd::run_t("update-grub", &[], 300).text); return; }
+    let tmp = c.work.join("grub.cfg.new");
+    let t = tmp.to_string_lossy().into_owned();
+    let g = cmd::run_t("grub-mkconfig", &["-o", &t], 180);
+    let (cur, new) = (hash_file(cfg), hash_file(&t));
+    let s = stomp_signs(cfg);
+    if !s.is_empty() { c.warn(format!("BOOT: time-stomp signs on {cfg}: {}", s.join("; "))); }
+    let same = g.ok && cur.is_some() && cur == new;
+    if same && s.is_empty() { c.log("grub.cfg identical to a fresh generation, update-grub skipped"); let _ = fs::remove_file(&t); return; }
+    if g.ok && cur.is_some() && cur != new { c.warn(format!("BOOT: {cfg} differs from a fresh grub-mkconfig (stale or tampered), regenerating")); }
+    c.log(&cmd::run_t("update-grub", &[], 300).text);
+    let _ = fs::remove_file(&t);
+}
+
+/// Unpackaged files in initramfs hook and grub script dirs run as root during every rebuild. The baseline
+/// is trust-on-first-use, so these get reviewed before the first rebuild.
+pub fn audit_boot_inputs(c: &Ctx) { for d in cf::BOOT_INPUT_DIRS { persist::unpackaged(c, d, "boot-input", &[]); } }
+
+/// Unpack an existing initrd and compare its files with the system files they should have been copied from.
+fn inspect_initrd(c: &Ctx, img: &str) {
+    if cmd::find("unmkinitramfs").is_none() { return; }
+    let dir = c.work.join("initrd_x");
+    let _ = fs::remove_dir_all(&dir);
+    if fs::create_dir_all(&dir).is_err() { return; }
+    let d = dir.to_string_lossy().into_owned();
+    if !cmd::run_t("unmkinitramfs", &[img, &d], 180).ok { c.warn(format!("BOOT: could not unpack {img} to inspect it (corrupt or tampered)")); let _ = fs::remove_dir_all(&dir); return; }
+    let bins = ["usr/bin/", "usr/sbin/", "bin/", "sbin/"];
+    let mut bad: Vec<String> = vec![];
+    for f in util::walk(&d) {
+        if !fs::symlink_metadata(&f).map_or(false, |m| m.is_file()) { continue; }
+        let rel = f.strip_prefix(&dir).unwrap().to_string_lossy().into_owned();
+        let rel = match rel.split_once('/') { Some(("early" | "early2", _)) => continue, Some(("main", r)) => r.to_string(), _ => rel.clone() };
+        if rel.ends_with("/ORDER") || ["conf/", "etc/", "var/", "run/"].iter().any(|p| rel.starts_with(p)) || rel.contains("lib/modules/") { continue; }
+        let name = rel.rsplit('/').next().unwrap_or("").to_string();
+        let cands: Vec<String> = if rel == "init" || rel.starts_with("scripts/") {
+            ["/usr/share/initramfs-tools", "/usr/lib/initramfs-tools", "/etc/initramfs-tools"].iter().map(|b| format!("{b}/{rel}")).collect()
+        } else if bins.iter().any(|p| rel.starts_with(p)) {
+            vec![format!("/{rel}"), format!("/usr/lib/initramfs-tools/bin/{name}")]
+        } else if rel.starts_with("usr/lib/") || rel.starts_with("lib/") { vec![format!("/{rel}")] } else { continue };
+        let h = hash_file(&f.to_string_lossy());
+        let existing: Vec<&String> = cands.iter().filter(|p| fs::metadata(p).is_ok()).collect();
+        if existing.is_empty() { if bins.iter().any(|p| rel.starts_with(p)) { bad.push(format!("{rel} (only in initrd)")); } }
+        else if !existing.iter().any(|p| hash_file(p) == h) { bad.push(format!("{rel} (differs)")); }
+    }
+    let _ = fs::remove_dir_all(&dir);
+    if !bad.is_empty() {
+        c.warn(format!("BOOT: existing {img} has {} file(s) that do not match the system (tampering, or built from older files): {}{}",
+            bad.len(), bad.iter().take(12).cloned().collect::<Vec<_>>().join(", "), if bad.len() > 12 { ", ..." } else { "" }));
+    }
+}
+
+pub fn boot_rebuild(c: &Ctx) { audit_boot_inputs(c); grub(c); initramfs(c); }

@@ -34,8 +34,7 @@ pub fn bootloader(c: &Ctx) -> Result<(), String> {
         if t.contains("init=/") || t.contains("rd.break") { c.warn(format!("suspicious grub.d script: {}", f.display())); }
     }
     let _ = cmd::run("chown", &["root:root", "/boot/grub/grub.cfg"]);
-    c.log(&cmd::run_t("update-grub", &[], 300).text);
-    c.log(&cmd::run_t("update-initramfs", &["-u", "-k", "all"], 900).text);
+    crate::fresh::boot_rebuild(c); // update-grub / update-initramfs only when needed
     let cfg = util::read("/boot/grub/grub.cfg");
     if cfg.contains("init=/") || cfg.contains("rd.break") || cfg.contains("systemd.unit=") { c.warn("grub.cfg still has suspicious kernel params"); }
     if reinstalled {

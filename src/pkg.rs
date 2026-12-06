@@ -1,7 +1,8 @@
 //! Native dpkg helpers: installed list, owned-path index, md5sums verification.
 use md5::{Digest, Md5};
+use sha2::Sha256;
 use crate::cmd;
-use std::{collections::HashSet, fs::File, io::Read};
+use std::{collections::HashSet, fs::File, io::Read, sync::Mutex, time::Instant};
 
 const INFO: &str = "/var/lib/dpkg/info";
 
@@ -108,4 +109,25 @@ pub fn apt_quick(args: &[&str], secs: u64) -> cmd::Out {
         "-o", "Acquire::Retries=0", "-o", "Acquire::http::Timeout=15", "-o", "Acquire::https::Timeout=15"];
     a.extend(args);
     cmd::run_t("apt-get", &a, secs)
+}
+
+
+static LAST_UPDATE: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// apt-get update at most once per 15 min of THIS run (monotonic clock, so it cannot be time-stomped).
+pub fn update_once(quick: bool) -> cmd::Out {
+    let mut g = LAST_UPDATE.lock().unwrap_or_else(|e| e.into_inner());
+    if g.map_or(false, |t| t.elapsed().as_secs() < 900) { return cmd::Out { ok: true, code: 0, text: "apt lists already refreshed earlier in this run".into() }; }
+    let o = if quick { apt_quick(&["update"], 120) } else { apt(&["update"], 0) };
+    if o.ok { *g = Some(Instant::now()); }
+    o
+}
+
+pub fn sha256_bytes(b: &[u8]) -> String { let mut h = Sha256::new(); h.update(b); h.finalize().iter().map(|x| format!("{x:02x}")).collect() }
+pub fn sha256_file(p: &str) -> Option<String> {
+    let mut f = File::open(p).ok()?;
+    let mut h = Sha256::new();
+    let mut b = [0u8; 65536];
+    loop { let n = f.read(&mut b).ok()?; if n == 0 { break; } h.update(&b[..n]); }
+    Some(h.finalize().iter().map(|x| format!("{x:02x}")).collect())
 }

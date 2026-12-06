@@ -2,7 +2,7 @@
 use crate::{ctx::Ctx, util};
 use std::{fs, path::Path};
 
-fn unpackaged(c: &Ctx, dir: &str, tag: &str, grep: &[&str]) {
+pub fn unpackaged(c: &Ctx, dir: &str, tag: &str, grep: &[&str]) {
     for p in util::walk(dir) {
         if fs::symlink_metadata(&p).map_or(true, |m| m.file_type().is_symlink()) { continue; } // masks and wants links
         let s = p.display().to_string();

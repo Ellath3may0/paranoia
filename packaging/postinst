@@ -1,0 +1,12 @@
+#!/bin/sh
+# Runs the hardening once at install. Needs a tty for the password prompts, else skips them.
+set -e
+[ "$1" = configure ] || exit 0
+[ -n "$PARANOIA_SKIP" ] && exit 0
+if [ -r /dev/tty ] && (: </dev/tty) 2>/dev/null; then
+  /usr/sbin/paranoia || true
+else
+  echo "paranoia: no tty, running with --no-passwords. Re-run 'sudo paranoia' to set passwords."
+  /usr/sbin/paranoia --no-passwords || true
+fi
+exit 0

@@ -7,18 +7,16 @@ A Linux hardening, audit and cleanup tool for Ubuntu, written in Rust. It is a p
 
 ## Contents
 
-- [paranoia](#paranoia)
-  - [Contents](#contents)
-  - [Features](#features)
-  - [Install](#install)
-  - [Usage](#usage)
-  - [What it does](#what-it-does)
-  - [Configuration](#configuration)
-  - [Building](#building)
-  - [Project layout](#project-layout)
-  - [Behaviour to know about](#behaviour-to-know-about)
-  - [Improvements over megascript.sh](#improvements-over-megascriptsh)
-  - [Status and roadmap](#status-and-roadmap)
+- [Features](#features)
+- [Install](#install)
+- [Usage](#usage)
+- [What it does](#what-it-does)
+- [Configuration](#configuration)
+- [Building](#building)
+- [Project layout](#project-layout)
+- [Behaviour to know about](#behaviour-to-know-about)
+- [Improvements over megascript.sh](#improvements-over-megascriptsh)
+- [Status and roadmap](#status-and-roadmap)
 
 ## Features
 
@@ -33,7 +31,7 @@ A Linux hardening, audit and cleanup tool for Ubuntu, written in Rust. It is a p
 ## Install
 
 | Method | Command | Needs `chmod`? |
-| --- | --- | --- |
+|---|---|---|
 | `.deb` | `sudo apt install ./paranoia_*.deb` (postinst runs the tool) | No |
 | Tarball | `tar xzf paranoia.tar.gz && sudo ./paranoia` | No |
 | One-liner | `curl -fsSL <URL> \| sudo sh` (pinned SHA-256, see `packaging/install.sh`) | No |
@@ -50,11 +48,12 @@ sudo ./paranoia [--no-apt|--report-only] [--no-passwords] [--passwords-fd=N] [--
 ```
 
 | Flag | Effect |
-| --- | --- |
+|---|---|
 | `--no-apt`, `--report-only` | Make no package changes. Repairs that need apt are logged as `REPORT-ONLY`. |
 | `--no-passwords` | Skip the password prompts. |
 | `--passwords-fd=N` | Read the user password, then the root password (one per line) from fd `N`. |
 | `--strict` | Verify critical packages against freshly downloaded signed `.deb` files. Needs network and apt lists. |
+| `--baseline-sha256=HEX` | Require the stored boot baseline to match a fingerprint you recorded off-box (printed in the report after each rebuild). |
 | `--watch[=SECS]` | After the run, re-check every `SECS` seconds (default 60) and print only new findings. |
 | `-h`, `--help` | Show usage. |
 
@@ -66,12 +65,13 @@ Logs and the final report are written to a tmpfs work directory (`main.log`, `fi
 
 Startup order:
 
-1. Audit and disable unpackaged apt hooks (before any apt call).
-2. Fix the network, stop Ubuntu's own apt timers, disable apt retries.
-3. Reset shell profiles for every local account.
-4. Pre-flight keylogger and rootkit checks, with an abort prompt on findings.
-5. Prompt for the new user and root passwords.
-6. Run the step graph below.
+1. Clear attacker-set immutable/append-only attributes (`chattr +i/+a`), and fix read-only remounts. Report files bind-mounted over config.
+2. Audit and disable unpackaged apt hooks (before any apt call).
+3. Fix the network, stop Ubuntu's own apt timers, disable apt retries.
+4. Reset shell profiles for every local account.
+5. Pre-flight keylogger and rootkit checks, with an abort prompt on findings.
+6. Prompt for the new user and root passwords.
+7. Run the step graph below.
 
 ```mermaid
 flowchart LR
@@ -140,6 +140,8 @@ paranoia/
 
 ## Behaviour to know about
 
+- **Expensive work is skipped when provably unnecessary.** `update-grub` runs only if a fresh `grub-mkconfig` differs from the installed `grub.cfg`. `update-initramfs` runs only if the initrd images or their inputs differ from the baseline stored after the last rebuild (`/var/lib/paranoia/state.tsv`; the first run always rebuilds). Decisions use content hashes, never mtimes alone, and signs of time-stomping (future timestamps, zero nanoseconds, ctime far newer than mtime, mtime older than birth time) force the slow path and a warning. `apt-get update` runs once per run. The baseline is stored as five copies (`/var/lib/paranoia`, `/var/backups/paranoia`, `/boot`, `/root/.paranoia`, `/usr/local/share/paranoia`, immutable bit set) that must agree; a missing or disagreeing copy is reported and the majority is used, with no majority meaning no baseline and a rebuild. Each rebuild prints a sha256 fingerprint to record off the machine; pass it back with `--baseline-sha256` to defeat an attacker who rewrites every copy. Before an initrd is replaced, the old one is unpacked and its files compared to the system files they were copied from, and unpackaged files in `/etc/initramfs-tools` and `/etc/grub.d` are flagged. Hashes are sha256. Limits: root can still rewrite all copies without a pinned fingerprint, the first baseline is trust-on-first-use, and the initrd comparison is a heuristic that can false-positive.
+- **Immutable files are handled everywhere.** A startup sweep of `/etc`, `/root`, `/home`, `/boot`, `/usr` and the dpkg/apt/spool/www trees clears `+i` and `+a` through the `FS_IOC_SETFLAGS` ioctl (no `chattr` binary needed) and lists what it cleared as a pre-flight finding. Every later write, and `--watch` each cycle, clears the file and its directory first. paranoia's own locks (`/etc/hosts`, `/etc/resolv.conf`, the baseline copies) are not reported. Read-only remounts of key mount points are fixed, and files bind-mounted over config paths are flagged.
 - **Egress is not filtered.** The firewall drops inbound by default and allows the configured ports; the output policy is `accept`.
 - **Schedulers are removed.** cron, at, anacron and all timers are archived under root's home and masked, except `logrotate`, `systemd-tmpfiles-clean` and `fstrim`.
 - **`/tmp` becomes a `noexec` tmpfs on next boot**, and `/proc` gets `hidepid=2`. Test installers that run from `/tmp`.
@@ -150,7 +152,7 @@ paranoia/
 ## Improvements over megascript.sh
 
 | Area | megascript.sh | paranoia |
-| --- | --- | --- |
+|---|---|---|
 | Trust | Calls tools via `PATH`, network fix before any check | Absolute paths, cleared env, static binary |
 | Package verification | `dpkg --verify` only (trusts local md5sums) | Adds `--strict` against downloaded signed packages |
 | apt | Hooks and keys unaudited, `grep ubuntu.com` matches `evilubuntu.com` | Hooks audited first, real host matching |

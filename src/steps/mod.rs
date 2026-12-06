@@ -1,5 +1,5 @@
 use crate::runner::Step;
-pub mod accounts; pub mod apt; pub mod audit; pub mod mounts; pub mod persist; pub mod strict; pub mod firewall; pub mod misc; pub mod network; pub mod perms;
+pub mod accounts; pub mod apt; pub mod audit; pub mod immutable; pub mod mounts; pub mod persist; pub mod strict; pub mod firewall; pub mod misc; pub mod network; pub mod perms;
 pub mod reload; pub mod sched; pub mod shell; pub mod sysctl; pub mod temp;
 
 fn s(name: &'static str, after: &'static [&'static str], apt: bool, run: fn(&crate::ctx::Ctx) -> Result<(), String>) -> Step {

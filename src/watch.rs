@@ -8,12 +8,14 @@ pub fn run(c: &Ctx, secs: u64) -> ! {
     loop {
         std::thread::sleep(Duration::from_secs(secs));
         c.findings.lock().unwrap().clear();
+        crate::steps::immutable::sweep(c);
         preflight::quick(c);
         let _ = misc::memory_only(c);
         let _ = network::run(c);
         let _ = sysctl::run(c);
         let _ = audit::run(c);
         let _ = persist::run(c);
+        crate::fresh::audit_boot_inputs(c);
         if !cmd::run("nft", &["list", "ruleset"]).text.contains("hook input") {
             c.warn("WATCH: nftables ruleset missing, reapplying");
             let _ = firewall::run(c);

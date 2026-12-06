@@ -3,6 +3,8 @@ use std::{collections::HashSet, fs::{File, OpenOptions}, io::Write, os::unix::fs
 
 pub struct Ctx {
     pub no_pkg: bool,
+    /// Offline-recorded sha256 of the baseline file (--baseline-sha256).
+    pub baseline_pin: Option<String>,
     pub work: PathBuf,
     pub user: String,
     pub ancestors: Vec<u32>,
@@ -15,14 +17,14 @@ pub struct Ctx {
 }
 
 impl Ctx {
-    pub fn new(no_pkg: bool, user: String) -> std::io::Result<Self> {
+    pub fn new(no_pkg: bool, baseline_pin: Option<String>, user: String) -> std::io::Result<Self> {
         let work = PathBuf::from(crate::config::WORK_DIR);
         let _ = std::fs::remove_dir_all(&work);
         std::fs::create_dir_all(&work)?;
         std::fs::set_permissions(&work, std::fs::Permissions::from_mode(0o700))?;
         let log = OpenOptions::new().create(true).append(true).open(work.join("main.log"))?;
         Ok(Ctx {
-            no_pkg, work, user, ancestors: ancestors(),
+            no_pkg, baseline_pin, work, user, ancestors: ancestors(),
             warnings: Mutex::new(vec![]), pw_user: Mutex::new(None), pw_root: Mutex::new(None), findings: Mutex::new(vec![]),
             log: Mutex::new(log), owned: RwLock::new(None),
         })

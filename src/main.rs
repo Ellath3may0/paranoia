@@ -1,8 +1,8 @@
-mod cmd; mod config; mod ctx; mod pkg; mod preflight; mod prompt; mod runner; mod steps; mod util; mod watch;
+mod cmd; mod config; mod ctx; mod fresh; mod pkg; mod preflight; mod prompt; mod runner; mod steps; mod util; mod watch;
 
 use std::{env, ffi::CString, os::unix::{fs::PermissionsExt, process::CommandExt}, process::exit};
 
-fn usage() { println!("Usage: paranoia [--no-apt|--report-only] [--no-passwords] [--strict] [--passwords-fd=N] [--watch[=SECS]]\n  --no-apt        make no package changes, log what would be done\n  --no-passwords  skip the password prompts\n  --passwords-fd=N  read user password then root password (one per line) from fd N, no prompts\n  --strict        verify critical packages against freshly downloaded signed .debs\n  --watch[=SECS]  after the run, re-check every SECS (default 60) and print new findings"); }
+fn usage() { println!("Usage: paranoia [--no-apt|--report-only] [--no-passwords] [--strict] [--baseline-sha256=HEX] [--passwords-fd=N] [--watch[=SECS]]\n  --no-apt        make no package changes, log what would be done\n  --no-passwords  skip the password prompts\n  --passwords-fd=N  read user password then root password (one per line) from fd N, no prompts\n  --baseline-sha256=HEX  require the stored baseline to match this offline-recorded fingerprint\n  --strict        verify critical packages against freshly downloaded signed .debs\n  --watch[=SECS]  after the run, re-check every SECS (default 60) and print new findings"); }
 
 /// Invoking user from SUDO_USER, else the kernel loginuid (not env-spoofable).
 fn invoking_user() -> String {
@@ -71,11 +71,13 @@ fn reexec_from_memfd(args: &[String], user: &str) {
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let (mut no_pkg, mut no_pw, mut strict, mut watch, mut pwfd) = (false, false, false, 0u64, -1i32);
+    let mut pin: Option<String> = None;
     for a in &args {
         match a.as_str() {
             "--no-apt" | "--report-only" => no_pkg = true,
             "--no-passwords" => no_pw = true,
             "--strict" => strict = true,
+            w if w.starts_with("--baseline-sha256=") => pin = Some(w[18..].to_lowercase()),
             w if w.starts_with("--passwords-fd=") => pwfd = w[15..].parse().unwrap_or(-1),
             "--watch" => watch = 60,
             w if w.starts_with("--watch=") => watch = w[8..].parse().unwrap_or(60).max(10),
@@ -88,13 +90,14 @@ fn main() {
     let user = invoking_user();
     if env::var_os("MH_MEMFD").is_none() { reexec_from_memfd(&args, &user); }
 
-    let ctx = match ctx::Ctx::new(no_pkg, user) {
+    let ctx = match ctx::Ctx::new(no_pkg, pin, user) {
         Ok(c) => c,
         Err(e) => { eprintln!("cannot create work dir: {e}"); exit(1); }
     };
     if no_pkg { println!("NOTICE: --no-apt: NO package changes will be made. Repairs needing apt are only logged (REPORT-ONLY lines in the final report)."); }
     else { println!("NOTICE: apt-get runs in several steps (reinstalls, snap removal, targeted security upgrade). Steps may pause for the dpkg lock. Do not interrupt."); }
     println!("If this terminal drops the run continues (SIGHUP ignored). Reattach with: tail -f {}/main.log\n", ctx.work.display());
+    steps::immutable::sweep(&ctx);
     steps::audit::apt_hooks(&ctx);
     println!("Fixing network (before any apt or DNS use)");
     let _ = steps::network::run(&ctx);

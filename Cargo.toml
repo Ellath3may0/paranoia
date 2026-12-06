@@ -2,12 +2,13 @@
 name = "paranoia"
 description = "Linux hardening, audit and cleanup tool"
 license = "MIT"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 
 [dependencies]
 libc = "0.2"
-md-5 = "0.10"
+md-5 = "0.11"
+sha2 = "0.11"
 
 [profile.release]
 opt-level = "s"
@@ -15,12 +16,17 @@ lto = true
 codegen-units = 1
 strip = true
 
+# The profile that 'dist' will build with
+[profile.dist]
+inherits = "release"
+lto = "thin"
+
 [package.metadata.deb]
 name = "paranoia"
 maintainer = "paranoia <root@localhost>"
 section = "admin"
 priority = "optional"
 depends = ""
-extended-description = "Linux hardening, audit and cleanup tool (Rust port of megascript.sh)."
+extended-description = "Linux hardening, audit and cleanup tool."
 assets = [["target/release/paranoia", "usr/sbin/paranoia", "755"]]
 maintainer-scripts = "packaging/"

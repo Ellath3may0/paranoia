@@ -13,7 +13,7 @@ fn modified() -> Vec<String> {
 
 fn reinstall(c: &Ctx) {
     println!("[reset] apt-get update");
-    let o = pkg::apt_quick(&["update"], 120);
+    let o = pkg::update_once(true);
     if !o.ok { c.warn("apt-get update failed in profile reset step (lock held or mirror unreachable; see main.log)"); c.log(&o.text); }
     println!("[reset] reinstalling bash and base-files");
     let o = pkg::apt_quick(&["--reinstall", "install", "bash", "base-files"], 150);
