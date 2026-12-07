@@ -1,6 +1,6 @@
 # paranoia
 
-A Linux hardening, audit and cleanup tool for Ubuntu, written in Rust. It is a port of `megascript.sh` that fixes the weaknesses of the original: it does not trust `PATH`, it audits persistence mechanisms the script never looked at, and it ships as a single static binary.
+A Linux hardening, audit and cleanup tool for Ubuntu, written in Rust. It is a port of `megascript.sh` that fixes the weaknesses of the original: it does not trust `PATH`, it audits persistence mechanisms the script never looked at, and it ships as a single static binary. See [docs/megascript-comparison.md](docs/megascript-comparison.md) for the full list of differences.
 
 > [!WARNING]
 > Paranoia changes networking, passwords, firewall rules, cron/timers, mounts and packages. Take a snapshot and run `sudo ./paranoia --no-apt --no-passwords` on a throwaway VM first. Do not first-run it on your only machine.
@@ -15,12 +15,12 @@ A Linux hardening, audit and cleanup tool for Ubuntu, written in Rust. It is a p
 - [Building](#building)
 - [Project layout](#project-layout)
 - [Behaviour to know about](#behaviour-to-know-about)
-- [Improvements over megascript.sh](#improvements-over-megascriptsh)
-- [Status and roadmap](#status-and-roadmap)
+- [Documentation](#documentation)
+- [Status](#status)
 
 ## Features
 
-- Single static musl binary. Only dependencies are `libc` and `md-5`.
+- Single static musl binary. Only dependencies are `libc`, `md-5` and `sha2`.
 - Absolute-path execution with a cleared environment, so a poisoned `PATH` or `LD_PRELOAD` is irrelevant.
 - Self-elevates (`sudo`, then `pkexec`) and re-executes from an in-memory file descriptor.
 - Rootkit and keylogger pre-flight checks run before any password is typed.
@@ -100,34 +100,7 @@ Startup order:
 6. Prompt for the new user and root passwords.
 7. Run the step graph below.
 
-```mermaid
-flowchart LR
-  K[kill_sessions] --> R[remote_tools]
-  K --> I[integrity]
-  K --> S[sysctl]
-  K --> L[lpe]
-  I --> F[fish] --> RS[root_shell] --> SN[snap]
-  I --> B[bootloader]
-  B --> U[upgrade]
-  SN --> SC[schedulers] --> U --> P[purge] --> FW[firewall]
-  R --> FW
-  S --> FW
-  L --> FW
-  FW --> N[network_recheck]
-  N --> PM[permissions] --> A[audit]
-  N --> M[mail_php]
-  N --> T[temp_files]
-  N --> MO[memory_only]
-  T --> MT[mounts]
-  MO --> MT
-  N --> PE[persistence]
-  A --> D[daemon_reload]
-  M --> D
-  MT --> D
-  PE --> D
-```
-
-`strict` (with `--strict`) runs after `purge`, before `firewall`. Each `apt-get` call takes a shared lock, so `bootloader` (mostly grub and initramfs work) overlaps with the `fish`, `snap`, `schedulers` chain, and `upgrade` waits for both.
+The step graph (what runs in parallel and what waits for what) is drawn in [docs/architecture.md](docs/architecture.md#the-step-model). With `--strict`, a `strict` step runs after `purge` and before `firewall`. Each `apt-get` call takes a shared lock, so `bootloader` (mostly grub and initramfs work) overlaps the `fish`, `snap`, `schedulers` chain, and `upgrade` waits for both.
 
 ## Configuration
 
@@ -145,27 +118,27 @@ cargo build --release   # target/x86_64-unknown-linux-musl/release/paranoia
 
 ## Project layout
 
+One crate, split into a library and a thin binary. Modules are grouped into layers; a layer only uses the ones below it. See [docs/architecture.md](docs/architecture.md) for the reasoning.
+
 ```text
 paranoia/
   Cargo.toml, .cargo/config.toml   musl, static
   build.sh                         release build and packaging
-  packaging/                       postinst, install.sh (runs a local binary)
+  packaging/                       postinst (prints a reminder), install.sh (runs a local binary)
+  docs/                            architecture.md, megascript-comparison.md
+  ROADMAP.md, CONTRIBUTING.md
   src/
-    main.rs        args, signals, elevate, memfd re-exec, startup order
+    main.rs        one line: paranoia::cli::main()
+    lib.rs         crate docs and the layer table
+    cli/           args, session (startup order), demo (--demo-ui)
+    process/       harden, elevate (sudo/pkexec), memfd re-exec, identity
+    engine/        phases, registry (step graph), runner (parallel scheduler, report), watch
+    steps/         accounts, apt, audit, firewall, immutable, misc, mounts, network,
+                   perms, persist, preflight, reload, sched, shell, strict, sysctl, temp
+    system/        pkg (dpkg/apt, apt lock), boot (grub, initramfs, baseline)
+    infra/         cmd (safe exec), vlog (verbose.log), ui, prompt, util/ (files, attrs, units, passwd, text, binary)
+    ctx.rs         shared run state, warnings, main log, owned-path index
     config.rs      site constants
-    cmd.rs         safe exec (absolute path, env_clear, timeout)
-    ctx.rs         shared state, warnings, log, owned-path index
-    pkg.rs         native dpkg status and md5sums verification, apt wrappers
-    runner.rs      parallel scheduler, progress line, final report
-    phases.rs      phase table and step-to-phase map (--from)
-    ui.rs          live progress block and plain-line fallback
-    vlog.rs        verbose.log, per-step warning and failure capture, panic hook
-    prompt.rs      hidden tty password prompts
-    preflight.rs   keylogger and rootkit checks
-    util.rs        fs helpers (chattr, xdev walk, statoverride lock)
-    watch.rs       --watch loop
-    steps/         accounts, apt, audit, firewall, misc, mounts, network,
-                   perms, persist, reload, sched, shell, strict, sysctl, temp
 ```
 
 ## Behaviour to know about
@@ -181,26 +154,19 @@ paranoia/
 - **`--watch` re-runs the network fix** each cycle, undoing manual network changes.
 - **Audits mostly report.** Automatic fixes are limited to locking empty-password accounts and renaming unpackaged apt hooks to `*.disabled`.
 
-## Improvements over megascript.sh
+## Documentation
 
-| Area | megascript.sh | paranoia |
-|---|---|---|
-| Trust | Calls tools via `PATH`, network fix before any check | Absolute paths, cleared env, static binary |
-| Package verification | `dpkg --verify` only (trusts local md5sums) | Adds `--strict` against downloaded signed packages |
-| apt | Hooks and keys unaudited, `grep ubuntu.com` matches `evilubuntu.com` | Hooks audited first, real host matching |
-| Rootkit hints | Process heuristics only | Adds hidden-PID diff, `/sys/module` vs `/proc/modules`, taint flag |
-| `authorized_keys` | Excluded and never inspected | Ownership fixed, every key listed, options flagged |
-| ssh, sudo, accounts | `chmod` only | `sshd -T` checks, sudoers content, UID 0, empty hashes |
-| Persistence | Partial | systemd drop-ins, `ld.so.conf.d`, udev, `rc.local`, python `.pth`, and more |
-| Sessions | `who` (forgeable) and ttys | `/proc` scan incl. ttyless sshd, `ssh -N`, tmux |
-| Memory-only procs | Deleted and memfd binaries | Also unpackaged binaries in `/tmp`, `/dev/shm`, `/home` |
-| Profiles | root and `sysadmin` | Every local uid 0 or >= 1000 account |
-| Binary lockdown | `chmod 000` (reverted by upgrades) | `dpkg-statoverride` |
-| Timers | All masked | Keeps logrotate, tmpfiles-clean, fstrim |
-| Mounts | None | `noexec,nosuid,nodev`, `hidepid=2` |
-| Lifetime | One shot | Optional `--watch` |
+| Document | What it covers |
+|---|---|
+| [docs/architecture.md](docs/architecture.md) | Layers, life of a run, step model and graph, concurrency, safe command execution, logging, the baseline, the dpkg lock. |
+| API docs | `cargo doc --no-deps --document-private-items --open`. Module headers describe every step: what it touches and why. |
+| [docs/megascript-comparison.md](docs/megascript-comparison.md) | What changed compared with the original shell script. |
+| [ROADMAP.md](ROADMAP.md) | Status, planned work, and decisions already made. |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Dev setup, branch and commit conventions, how to add a step. |
+## Status
 
-## Status and roadmap
+The tool has been run end to end on an Ubuntu 22.04 VM. Ubuntu 24.04 is untested, and there are no automated tests yet. Plans and past decisions are in [ROADMAP.md](ROADMAP.md).
+
 
 The code compiles. It has not yet been run end to end.
 
