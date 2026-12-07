@@ -37,6 +37,18 @@ fn elevate(args: &[String]) -> ! {
     exit(1)
 }
 
+/// True if dpkg or apt is one of our ancestors (we are inside a maintainer script).
+fn under_package_manager() -> bool {
+    let mut pid = std::process::id();
+    while pid > 1 {
+        let st = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
+        let name = st.lines().find_map(|l| l.strip_prefix("Name:")).map(|s| s.trim().to_string()).unwrap_or_default();
+        if pid != std::process::id() && ["dpkg", "apt", "apt-get", "aptitude"].contains(&name.as_str()) { return true; }
+        pid = st.lines().find_map(|l| l.strip_prefix("PPid:")).and_then(|x| x.trim().parse().ok()).unwrap_or(0);
+    }
+    false
+}
+
 /// Copy ourselves into a memfd and exec from it: later package reinstalls or disk tampering cannot affect the running copy.
 fn reexec_from_memfd(args: &[String], user: &str) {
     let Ok(bin) = std::fs::read("/proc/self/exe") else { return };
@@ -105,6 +117,12 @@ fn main() {
     let user = invoking_user();
     if env::var_os("MH_MEMFD").is_none() { reexec_from_memfd(&args, &user); }
 
+    // dpkg holds the package lock while a maintainer script runs, so any apt call from here would wait on its own parent
+    let under_dpkg = under_package_manager();
+    if under_dpkg && !no_pkg {
+        no_pkg = true;
+        println!("NOTICE: running under dpkg/apt (package lock held by our parent): forcing --no-apt. Run 'sudo paranoia' again after the install finishes for the package steps.");
+    }
     let ctx = match ctx::Ctx::new(no_pkg, pin, user) {
         Ok(c) => c,
         Err(e) => { eprintln!("cannot create work dir: {e}"); exit(1); }

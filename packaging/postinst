@@ -1,12 +1,7 @@
 #!/bin/sh
-# Runs the hardening once at install. Needs a tty for the password prompts, else skips them.
+# Does not run the hardening: dpkg holds the package lock during postinst, so every apt step
+# (and the password prompts) would deadlock or fail. Run it after the install finishes.
 set -e
 [ "$1" = configure ] || exit 0
-[ -n "$PARANOIA_SKIP" ] && exit 0
-if [ -r /dev/tty ] && (: </dev/tty) 2>/dev/null; then
-  /usr/sbin/paranoia || true
-else
-  echo "paranoia: no tty, running with --no-passwords. Re-run 'sudo paranoia' to set passwords."
-  /usr/sbin/paranoia --no-passwords || true
-fi
+echo "paranoia: installed. Run 'sudo paranoia' now (after this install finishes) to start the hardening."
 exit 0

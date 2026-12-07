@@ -32,7 +32,7 @@ A Linux hardening, audit and cleanup tool for Ubuntu, written in Rust. It is a p
 
 | Method | Command | Needs `chmod`? |
 |---|---|---|
-| `.deb` | `sudo apt install ./paranoia_*.deb` (postinst runs the tool) | No |
+| `.deb` | `sudo apt install ./paranoia_*.deb`, then `sudo paranoia` (postinst only prints a reminder, because dpkg holds the package lock during install) | No |
 | Tarball | `tar xzf paranoia.tar.gz && sudo ./paranoia` | No |
 | Installer script | `sudo sh packaging/install.sh [-- flags]` (runs the `paranoia` binary next to it, or `PARANOIA_BIN`) | No |
 | Bare binary | `chmod +x paranoia && sudo ./paranoia` | Yes |
