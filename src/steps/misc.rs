@@ -37,7 +37,7 @@ pub fn lpe(c: &Ctx) -> Result<(), String> {
     util::write_file(conf, &t, 0o644).map_err(|e| e.to_string())?;
     let loaded = || util::read("/proc/modules").lines().filter_map(|l| l.split_whitespace().next().map(String::from)).collect::<Vec<_>>();
     for m in &usable { if loaded().contains(&m.to_string()) { cmd::run("modprobe", &["-r", m]); } }
-    cmd::run("modprobe", &["-r", "kvm_intel", "kvm_amd"]);
+    for m in ["kvm_intel", "kvm_amd"] { if loaded().iter().any(|l| l == m) { cmd::run("modprobe", &["-r", m]); } } // only the one this CPU uses is loaded
 
     let now = loaded();
     let still: Vec<&str> = usable.iter().copied().filter(|m| now.contains(&m.to_string())).collect();
