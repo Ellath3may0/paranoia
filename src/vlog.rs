@@ -46,6 +46,10 @@ pub fn end() -> StepLog {
     if let Some((n, _)) = &t { clear_activity(n); }
     t.map(|x| x.1).unwrap_or_default()
 }
+/// Fold the log of a helper thread (started with `begin(<same step>)`, finished with `end()`) into this step's log.
+pub fn merge(l: StepLog) {
+    STEP.with(|s| if let Some((_, mine)) = s.borrow_mut().as_mut() { mine.warns.extend(l.warns); mine.fails.extend(l.fails); });
+}
 pub fn current_step() -> Option<String> { STEP.with(|s| s.borrow().as_ref().map(|x| x.0.clone())) }
 
 /// Last line of output a step's command printed (shown under its progress bar so a stall is visible).
