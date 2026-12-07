@@ -11,4 +11,4 @@ tar -C dist -czf dist/paranoia.tar.gz paranoia      # tar keeps mode bits: tar x
 (cd dist && sha256sum paranoia paranoia.tar.gz > SHA256SUMS)
 command -v cargo-deb >/dev/null || cargo install cargo-deb
 cargo deb --no-build --target x86_64-unknown-linux-musl --output dist/
-echo "Artifacts in dist/. Host dist/paranoia + SHA256SUMS, then edit URL/SHA in packaging/install.sh"
+echo "Artifacts in dist/."

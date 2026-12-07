@@ -1,6 +1,6 @@
-//! Dependency-aware parallel step runner with progress line, apt notices and final report.
-use crate::ctx::Ctx;
-use std::{collections::HashSet, io::Write, sync::{Condvar, Mutex}, time::{Duration, Instant}};
+//! Dependency-aware parallel step runner with phases, live progress bars and a final report.
+use crate::{ctx::Ctx, phases, ui};
+use std::{collections::HashSet, sync::{Condvar, Mutex}, time::{Duration, Instant}};
 
 pub struct Step {
     pub name: &'static str,
@@ -10,8 +10,9 @@ pub struct Step {
 }
 
 static APT_LOCK: Mutex<()> = Mutex::new(());
-static RUNNING: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
 static RESULTS: Mutex<Vec<(&'static str, Option<String>)>> = Mutex::new(Vec::new());
+
+struct Shared { done: HashSet<&'static str>, running: Vec<(&'static str, Instant)>, fin_est: f64, fin_secs: f64 }
 
 /// (description, estimated seconds on a 2 vCPU / 4 GB VM), from the original step table.
 pub fn meta(name: &str) -> (&'static str, u64) {
@@ -44,50 +45,91 @@ pub fn meta(name: &str) -> (&'static str, u64) {
     }
 }
 
-pub fn run_all(ctx: &Ctx, steps: &[Step]) {
-    let done: Mutex<HashSet<&'static str>> = Mutex::new(HashSet::new());
+/// Run every step whose phase is >= `from`. Steps in earlier phases count as already done.
+pub fn run_all(ctx: &Ctx, steps: &[Step], from: usize) {
+    ui::init();
+    let to_run: Vec<&Step> = steps.iter().filter(|s| phases::of(s.name) >= from).collect();
+    if to_run.is_empty() { return; }
+    let shared = Mutex::new(Shared { done: steps.iter().filter(|s| phases::of(s.name) < from).map(|s| s.name).collect(), running: vec![], fin_est: 0.0, fin_secs: 0.0 });
     let cv = Condvar::new();
-    let total = steps.len();
-    let total_est: u64 = steps.iter().map(|s| meta(s.name).1).sum();
+    let est = |n: &str| meta(n).1 as f64;
+    let total_est: f64 = to_run.iter().map(|s| est(s.name)).sum();
+    let nph = phases::PHASES.len();
     let t0 = Instant::now();
-    std::thread::scope(|s| {
-        for st in steps {
-            let (done, cv) = (&done, &cv);
-            s.spawn(move || {
-                let mut g = done.lock().unwrap();
-                while !st.after.iter().all(|d| g.contains(d)) { g = cv.wait(g).unwrap(); }
+    std::thread::scope(|sc| {
+        for st in to_run.iter().copied() {
+            let (shared, cv, to_run) = (&shared, &cv, &to_run);
+            sc.spawn(move || {
+                let mut g = shared.lock().unwrap();
+                while !st.after.iter().all(|d| g.done.contains(d)) { g = cv.wait(g).unwrap(); }
                 drop(g);
+                let (d, e) = meta(st.name);
                 let _apt = st.apt.then(|| {
-                    if !ctx.no_pkg { print!("\r\x1b[K  NOTICE: \"{}\" may run apt-get and wait for the dpkg lock. Do not interrupt. Log: {}/main.log\n", meta(st.name).0, ctx.work.display()); }
+                    if !ctx.no_pkg { ui::line(&format!("  NOTICE: \"{d}\" may run apt-get and wait for the dpkg lock. Do not interrupt. Log: {}/main.log", ctx.work.display())); }
                     APT_LOCK.lock().unwrap_or_else(|e| e.into_inner())
                 });
-                RUNNING.lock().unwrap().push(st.name);
                 let t = Instant::now();
+                shared.lock().unwrap().running.push((st.name, t));
                 let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (st.run)(ctx))).unwrap_or_else(|_| Err("panicked".into()));
-                RUNNING.lock().unwrap().retain(|n| *n != st.name);
-                let (d, _) = meta(st.name);
+                let secs = t.elapsed().as_secs_f64();
                 match &r {
-                    Ok(()) => println!("\r\x1b[K[ ok ] {d} ({}s)", t.elapsed().as_secs()),
-                    Err(e) => { println!("\r\x1b[K[FAIL] {d}: {e}"); ctx.warn(format!("step {} failed: {e}", st.name)); }
+                    Ok(()) => ui::line(&format!("[ ok ] {d} ({}s)", secs as u64)),
+                    Err(m) => { ui::line(&format!("[FAIL] {d}: {m}")); ctx.warn(format!("step {} failed: {m}", st.name)); }
                 }
                 RESULTS.lock().unwrap().push((st.name, r.err()));
-                done.lock().unwrap().insert(st.name);
+                let mut g = shared.lock().unwrap();
+                g.running.retain(|x| x.0 != st.name);
+                g.done.insert(st.name);
+                g.fin_est += e as f64;
+                g.fin_secs += secs;
+                let p = phases::of(st.name);
+                if to_run.iter().filter(|s| phases::of(s.name) == p).all(|s| g.done.contains(s.name)) {
+                    ui::line(&format!("== Phase {p}/{nph} {} complete ==", phases::name(p)));
+                }
+                drop(g);
                 cv.notify_all();
             });
         }
+        let mut last_plain = Instant::now();
         loop {
-            let (n, fin_est): (usize, u64) = { let g = done.lock().unwrap(); (g.len(), g.iter().map(|x| meta(x).1).sum()) };
-            if n >= total { break; }
+            let (done, running, fin_est, fin_secs) = { let g = shared.lock().unwrap(); (g.done.clone(), g.running.clone(), g.fin_est, g.fin_secs) };
+            let done_n = to_run.iter().filter(|s| done.contains(s.name)).count();
+            if done_n >= to_run.len() { break; }
+            // estimates are rescaled by how fast the finished steps really ran (clamped), capped at 95% until done
+            let ratio = if fin_est > 0.0 { (fin_secs / fin_est).clamp(0.25, 4.0) } else { 1.0 };
+            let prog = |n: &str| -> f64 {
+                if done.contains(n) { 1.0 }
+                else if let Some(r) = running.iter().find(|r| r.0 == n) { (r.1.elapsed().as_secs_f64() / (est(n) * ratio).max(1.0)).min(0.95) }
+                else { 0.0 }
+            };
+            let earned: f64 = to_run.iter().map(|s| est(s.name) * prog(s.name)).sum();
+            let overall = earned / total_est;
+            let eta = ((total_est - earned) * ratio) as u64;
+            let cur = to_run.iter().filter(|s| !done.contains(s.name)).map(|s| phases::of(s.name)).min().unwrap_or(nph);
+            let in_cur: Vec<&&Step> = to_run.iter().filter(|s| phases::of(s.name) == cur).collect();
+            let cur_total: f64 = in_cur.iter().map(|s| est(s.name)).sum();
+            let cur_earned: f64 = in_cur.iter().map(|s| est(s.name) * prog(s.name)).sum();
+            let cur_done = in_cur.iter().filter(|s| done.contains(s.name)).count();
             let el = t0.elapsed().as_secs();
-            let ratio = if fin_est > 0 { (el * 100 / fin_est).clamp(25, 400) } else { 100 };
-            let eta = (total_est - fin_est) * ratio / 100;
-            let run = RUNNING.lock().unwrap().join(",");
-            print!("\r\x1b[K[{n}/{total}] {run} | ETA ~{eta}s");
-            let _ = std::io::stdout().flush();
-            std::thread::sleep(Duration::from_millis(500));
+            if ui::tty() {
+                let w = ui::width();
+                let mut b = format!("Phase {cur}/{nph} {:<10} {} ~{:>3.0}%  {cur_done}/{} tasks\n", phases::name(cur),
+                    ui::bar(cur_earned / cur_total.max(1.0), 14), cur_earned / cur_total.max(1.0) * 100.0, in_cur.len());
+                for (n, t) in &running {
+                    b.push_str(&format!(" [{}] {:<30.30} {} ~{:>3.0}% {:>4}s\n", phases::of(n), meta(n).0, ui::bar(prog(n), 20), prog(n) * 100.0, t.elapsed().as_secs()));
+                }
+                b.push_str(&format!("Overall {} ~{:>3.0}%  ETA ~{eta}s  elapsed {el}s\n", ui::bar(overall, 30), overall * 100.0));
+                ui::draw(&b.lines().map(|l| format!("{}\n", ui::fit(l, w))).collect::<String>());
+            } else if last_plain.elapsed() > Duration::from_secs(15) {
+                last_plain = Instant::now();
+                let run = running.iter().map(|r| r.0).collect::<Vec<_>>().join(",");
+                ui::line(&format!("[{done_n}/{}] phase {cur}/{nph} {} running: {run} | overall ~{:.0}% ETA ~{eta}s", to_run.len(), phases::name(cur), overall * 100.0));
+            }
+            std::thread::sleep(Duration::from_millis(200));
         }
     });
-    println!("\r\x1b[K\nTotal time: {}s", t0.elapsed().as_secs());
+    ui::clear();
+    println!("Total time: {}s", t0.elapsed().as_secs());
 }
 
 fn step_line(name: &str, what: &str) -> String {

@@ -34,17 +34,15 @@ A Linux hardening, audit and cleanup tool for Ubuntu, written in Rust. It is a p
 |---|---|---|
 | `.deb` | `sudo apt install ./paranoia_*.deb` (postinst runs the tool) | No |
 | Tarball | `tar xzf paranoia.tar.gz && sudo ./paranoia` | No |
-| One-liner | `curl -fsSL <URL> \| sudo sh` (pinned SHA-256, see `packaging/install.sh`) | No |
+| Installer script | `sudo sh packaging/install.sh [-- flags]` (runs the `paranoia` binary next to it, or `PARANOIA_BIN`) | No |
 | Bare binary | `chmod +x paranoia && sudo ./paranoia` | Yes |
 
-No OS runs a downloaded file by itself, and a bare download has no exec bit. The `.deb`, tarball and stub all avoid the `chmod` step.
-
-Before using the one-liner, set `URL` and `SHA256` in `packaging/install.sh` (or export `PARANOIA_URL` and `PARANOIA_SHA256`). The stub refuses to run unpinned.
+No OS runs a downloaded file by itself, and a bare download has no exec bit. The `.deb`, tarball and installer script all avoid the `chmod` step.
 
 ## Usage
 
 ```bash
-sudo ./paranoia [--no-apt|--report-only] [--no-passwords] [--passwords-fd=N] [--strict] [--watch[=SECS]]
+sudo ./paranoia [--no-apt|--report-only] [--no-passwords] [--passwords-fd=N] [--from=PHASE] [--strict] [--watch[=SECS]]
 ```
 
 | Flag | Effect |
@@ -52,6 +50,9 @@ sudo ./paranoia [--no-apt|--report-only] [--no-passwords] [--passwords-fd=N] [--
 | `--no-apt`, `--report-only` | Make no package changes. Repairs that need apt are logged as `REPORT-ONLY`. |
 | `--no-passwords` | Skip the password prompts. |
 | `--passwords-fd=N` | Read the user password, then the root password (one per line) from fd `N`. |
+| `--from=PHASE` | Resume at a phase (`--from=6` or `--from=packages`), skipping earlier ones. `--from PHASE` also works. |
+| `--list-phases` | Print the phases and exit. |
+| `--demo-ui` | Preview the progress display with fake 1.5 s steps. Changes nothing, needs root for `/run`. |
 | `--strict` | Verify critical packages against freshly downloaded signed `.deb` files. Needs network and apt lists. |
 | `--baseline-sha256=HEX` | Require the stored boot baseline to match a fingerprint you recorded off-box (printed in the report after each rebuild). |
 | `--watch[=SECS]` | After the run, re-check every `SECS` seconds (default 60) and print only new findings. |
@@ -62,6 +63,28 @@ Password prompts read from `/dev/tty`. With no tty, use `--passwords-fd` or `--n
 Logs and the final report are written to a tmpfs work directory (`main.log`, `final_report.txt`) and disappear on reboot. If your terminal drops, the run continues; reattach with `tail -f <workdir>/main.log`.
 
 ## What it does
+
+### Phases
+
+The run is split into nine phases. `--from` skips everything before the chosen one, so an interrupted or partly failed run can resume without redoing earlier work.
+
+| # | Name | Contents |
+|---|---|---|
+| 1 | `network` | Network fix |
+| 2 | `shell` | Shell profile reset for every local account |
+| 3 | `preflight` | Rootkit and keylogger checks, abort prompt |
+| 4 | `accounts` | Password prompts and changes, kill other sessions |
+| 5 | `lockdown` | Remote tools, sysctl, kernel LPE blocks, binary integrity |
+| 6 | `packages` | fish, snap, bootloader, schedulers, security upgrade, purge, `--strict` |
+| 7 | `firewall` | nftables, network re-check |
+| 8 | `audit` | Permissions, mail/PHP, temp files, memory-only processes, audits, persistence, mounts |
+| 9 | `finish` | Daemon reload |
+
+Whatever the start phase, a cheap preamble always runs: clear immutable attributes, audit apt hooks, stop Ubuntu's apt timers. Passwords are prompted only when resuming at phase 4 or earlier. Resuming past phase 3 skips the pre-flight checks, so only do that on a machine you already checked.
+
+### Display
+
+On a terminal, the run shows a live block under the log: the current phase with its own bar, one bar per running task, and an overall bar with ETA. Finished tasks scroll above it as `[ ok ]` or `[FAIL]` lines, and each phase announces when it completes. Task bars are time estimates (marked `~`), rescaled by how fast finished steps actually ran and capped at 95% until the task ends, because the steps themselves do not report progress. When stdout is not a terminal (a pipe or log file), it prints plain lines and a status line every 15 seconds instead.
 
 Startup order:
 
@@ -122,7 +145,7 @@ cargo build --release   # target/x86_64-unknown-linux-musl/release/paranoia
 paranoia/
   Cargo.toml, .cargo/config.toml   musl, static
   build.sh                         release build and packaging
-  packaging/                       postinst, install.sh (curl stub)
+  packaging/                       postinst, install.sh (runs a local binary)
   src/
     main.rs        args, signals, elevate, memfd re-exec, startup order
     config.rs      site constants
@@ -130,6 +153,8 @@ paranoia/
     ctx.rs         shared state, warnings, log, owned-path index
     pkg.rs         native dpkg status and md5sums verification, apt wrappers
     runner.rs      parallel scheduler, progress line, final report
+    phases.rs      phase table and step-to-phase map (--from)
+    ui.rs          live progress block and plain-line fallback
     prompt.rs      hidden tty password prompts
     preflight.rs   keylogger and rootkit checks
     util.rs        fs helpers (chattr, xdev walk, statoverride lock)
@@ -174,7 +199,7 @@ The code compiles. It has not yet been run end to end.
 
 - [x] Port of every `megascript.sh` step
 - [x] Audits, persistence sweep, mount hardening, `--strict`, `--watch`
-- [x] Packaging (`.deb`, tarball, curl stub, `--passwords-fd`)
+- [x] Packaging (`.deb`, tarball, installer script, `--passwords-fd`)
 - [ ] Test on Ubuntu 22.04 and 24.04 VMs with `--no-apt`, then a full run
 - [ ] Persistent (non-temporary) kernel module blocking option
 - [ ] Extra sysctl knobs (`kexec_load_disabled`, `perf_event_paranoid`, `io_uring_disabled`, userns limits) and a post-apply verify
