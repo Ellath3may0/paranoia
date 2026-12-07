@@ -113,4 +113,27 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn firewall_waits_for_strict_only_when_it_exists() {
+        let fw = |strict| all(strict).into_iter().find(|s| s.name == "firewall").unwrap().after;
+        assert!(fw(true).contains(&"strict"));
+        assert!(!fw(false).contains(&"strict"));
+        assert!(!all(false).iter().any(|s| s.name == "strict"));
+    }
+
+    #[test]
+    fn every_package_step_finishes_before_the_firewall() {
+        // the firewall replaces the ruleset mid-run, which would break any step still using apt
+        fn reaches(steps: &[Step], from: &str, target: &str) -> bool {
+            let s = steps.iter().find(|s| s.name == from).unwrap();
+            s.after.iter().any(|d| *d == target || reaches(steps, d, target))
+        }
+        for strict in [false, true] {
+            let g = all(strict);
+            for s in g.iter().filter(|s| s.apt && s.name != "firewall" && phases::of(s.name) < phases::of("firewall")) {
+                assert!(reaches(&g, "firewall", s.name), "firewall does not wait for apt step {} (strict={strict})", s.name);
+            }
+        }
+    }
 }
