@@ -1,0 +1,59 @@
+# Changelog
+
+All notable changes to this project are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/) (while the version is below 1.0, minor releases may change behaviour).
+
+## [0.5.0] - 2026-12-07
+
+### Added
+
+- `docs/architecture.md`, `docs/megascript-comparison.md`, `ROADMAP.md`, `CONTRIBUTING.md`, and rustdoc on every module and item.
+- Unit tests (22) for the step graph, invoking-user selection and `/dev/shm` handling.
+- `slow:` lines in `verbose.log` for any command that takes 3 s or longer.
+- A GitHub Actions workflow (clippy, rustdoc, unit tests, static musl release build), an MIT `LICENSE` file, and `.gitattributes`.
+
+### Changed
+
+- Restructured into a library plus a thin binary, with modules grouped into layers (`cli`, `engine`, `steps`, `system`, `infra`, `process`).
+- Apt calls are serialised per call instead of per step, so `bootloader` overlaps the `fish`, `snap`, `schedulers` chain, and `upgrade` waits for both.
+- The targeted security upgrade skips kernel headers, `linux-modules-extra` and the `linux-generic` metapackage, uses `--force-unsafe-io`, and adds the new kernel's initrd to the stored baseline.
+- When `grub.cfg` differs, the freshly generated file is installed instead of running `update-grub` again. Grub and initramfs work run concurrently.
+- Timers and scheduler units are disabled and masked in batched `systemctl` calls.
+- `packagekit` and `unattended-upgrades` are runtime-masked once instead of stopped before every apt step.
+- `temp_files` runs after `memory_only`.
+- The `.deb` `postinst` only prints a reminder to run `sudo paranoia`, because dpkg holds the package lock while it runs.
+
+### Fixed
+
+- `firewall` now waits for `strict` when `--strict` is used.
+- `firewall` validates its config before clearing any rules, and applies it atomically, so a bad config no longer leaves the machine without a firewall.
+- The runner refuses a step graph with unknown prerequisites, duplicates or cycles instead of hanging.
+- The invoking user must be an account in `/etc/passwd`, and `MH_USER` is only honoured in the re-executed copy.
+- `/dev/shm` entries that a process has open or mapped are no longer deleted.
+- Running from inside dpkg or apt forces `--no-apt` instead of waiting on the package lock held by the parent.
+- `kill_sessions` no longer kills a running dpkg or apt, which left dpkg half-configured.
+- `prepare_apt` detects an interrupted dpkg through `dpkg --audit` and repairs it without re-running paranoia's own postinst.
+- apt accepts a repository that changed its release label (`Acquire::AllowReleaseInfoChange`).
+- Template timers such as `mdadm-last-resort@.timer` are skipped when masking timers.
+- The memfd copy of the binary is close-on-exec, so child processes no longer inherit it.
+- A hung snapd no longer costs repeated 15 s and 300 s timeouts.
+
+## [0.4.0] - 2026-12-07
+
+### Added
+
+- Timeouts on every external command, with the whole process group killed on expiry (120 s default).
+- `--version` / `-V`.
+
+### Changed
+
+- apt runs with IPv4 only and a short lock wait. The static resolver gets `timeout:2 attempts:2`.
+
+## Earlier
+
+Earlier changes (phased re-execution, the live progress display, `--verbose`, immutable-attribute handling) are in
+the git history before `bdde354`.
+
+[0.5.0]: https://github.com/Ellath3may0/paranoia/compare/bdde354...main
+[0.4.0]: https://github.com/Ellath3may0/paranoia/commits/bdde354
