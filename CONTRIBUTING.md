@@ -71,10 +71,23 @@ sudo ./paranoia --no-apt --no-passwords     # first run: no package or password 
   ```
 - Prose docs live in `README.md` (user view), `docs/` (design) and `ROADMAP.md` (plans and decisions).
 
+## Tests
+
+The crate uses Unix-only APIs, so tests only run on Linux (WSL works). The repository's `.cargo/config.toml`
+selects the musl target and static linking, so override both when you run tests with the host toolchain:
+
+```bash
+RUSTFLAGS='-C debuginfo=0' cargo test --target x86_64-unknown-linux-gnu
+```
+
+`engine::registry` has tests that validate the real step graph, so a step with a misspelled prerequisite or a
+cycle fails `cargo test` instead of hanging a run. Add a test next to any pure logic you write.
+
 ## Before you commit
 
 ```bash
 cargo check
+cargo test --target x86_64-unknown-linux-gnu    # on Linux, see above
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --document-private-items
 ```
 

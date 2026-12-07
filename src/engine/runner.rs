@@ -100,15 +100,52 @@ pub fn meta(name: &str) -> (&'static str, u64) {
     }
 }
 
+/// Checks that `steps` form a runnable graph: unique names, every `after` entry names a step in the list,
+/// no step waits for itself, and there are no cycles.
+///
+/// A graph that fails any of these would make some step wait forever, so [`run_all`] refuses to start one.
+///
+/// # Errors
+/// A one-line description of the first problem found.
+pub fn validate(steps: &[Step]) -> Result<(), String> {
+    let mut seen = HashSet::new();
+    for s in steps { if !seen.insert(s.name) { return Err(format!("duplicate step name '{}'", s.name)); } }
+    for s in steps {
+        for d in s.after {
+            if *d == s.name { return Err(format!("step '{}' waits for itself", s.name)); }
+            if !seen.contains(d) { return Err(format!("step '{}' waits for unknown step '{d}'", s.name)); }
+        }
+    }
+    // Kahn's algorithm: repeatedly remove steps whose prerequisites are all removed. Anything left is on a cycle.
+    let mut left: Vec<&Step> = steps.iter().collect();
+    let mut done: HashSet<&str> = HashSet::new();
+    while !left.is_empty() {
+        let (ready, rest): (Vec<&Step>, Vec<&Step>) = left.into_iter().partition(|s| s.after.iter().all(|d| done.contains(d)));
+        if ready.is_empty() {
+            let mut names: Vec<&str> = rest.iter().map(|s| s.name).collect();
+            names.sort();
+            return Err(format!("dependency cycle among: {}", names.join(", ")));
+        }
+        done.extend(ready.iter().map(|s| s.name));
+        left = rest;
+    }
+    Ok(())
+}
+
 /// Runs every step whose phase is >= `from` in parallel, honouring `after`, and blocks until all finish.
 ///
 /// Steps in earlier phases count as already done. Returns immediately if nothing is left to run. Prints the
 /// total time at the end. See the module docs for the scheduling model.
 ///
-/// A step whose `after` names a step that never runs (unknown name or a cycle) would block forever, and
-/// so would this call.
+/// The graph is checked with [`validate`] first. If it is invalid, nothing runs: a warning is recorded and a
+/// `[FAIL]` line is printed, instead of a step waiting forever on a name that never finishes.
 pub fn run_all(ctx: &Ctx, steps: &[Step], from: usize) {
     ui::init();
+    if let Err(e) = validate(steps) {
+        ctx.warn(format!("step graph is invalid, no step was run: {e}"));
+        ui::line(&format!("[FAIL] step graph is invalid, no step was run: {e}"));
+        return;
+    }
     let to_run: Vec<&Step> = steps.iter().filter(|s| phases::of(s.name) >= from).collect();
     if to_run.is_empty() { return; }
     let shared = Mutex::new(Shared { done: steps.iter().filter(|s| phases::of(s.name) < from).map(|s| s.name).collect(), running: vec![], fin_est: 0.0, fin_secs: 0.0 });
@@ -238,4 +275,45 @@ pub fn report(ctx: &Ctx) {
     out.push_str(&format!("Logs: {0}/main.log, {0}/verbose.log (per-step detail), report: {0}/final_report.txt (tmpfs, gone on reboot)\n", ctx.work.display()));
     print!("{out}");
     let _ = std::fs::write(ctx.work.join("final_report.txt"), &out); // in case the terminal is gone by now
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn noop(_: &Ctx) -> Result<(), String> { Ok(()) }
+    fn st(name: &'static str, after: &'static [&'static str]) -> Step { Step { name, after, apt: false, run: noop } }
+
+    #[test]
+    fn accepts_a_valid_graph() {
+        let g = [st("a", &[]), st("b", &["a"]), st("c", &["a", "b"])];
+        assert!(validate(&g).is_ok());
+    }
+
+    #[test]
+    fn accepts_an_empty_graph() { assert!(validate(&[]).is_ok()); }
+
+    #[test]
+    fn rejects_an_unknown_prerequisite() {
+        let e = validate(&[st("a", &["missing"])]).unwrap_err();
+        assert!(e.contains("unknown step 'missing'"), "{e}");
+    }
+
+    #[test]
+    fn rejects_a_step_waiting_for_itself() {
+        let e = validate(&[st("a", &["a"])]).unwrap_err();
+        assert!(e.contains("waits for itself"), "{e}");
+    }
+
+    #[test]
+    fn rejects_duplicate_names() {
+        let e = validate(&[st("a", &[]), st("a", &[])]).unwrap_err();
+        assert!(e.contains("duplicate"), "{e}");
+    }
+
+    #[test]
+    fn rejects_a_cycle_and_names_its_members() {
+        let e = validate(&[st("root", &[]), st("a", &["root", "c"]), st("b", &["a"]), st("c", &["b"])]).unwrap_err();
+        assert!(e.contains("cycle") && e.contains("a, b, c") && !e.contains("root"), "{e}");
+    }
 }

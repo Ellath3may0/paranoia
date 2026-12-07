@@ -2,8 +2,8 @@
 //!
 //! This module only declares data; [`crate::engine::runner::run_all`] executes it and
 //! [`crate::engine::phases::of`] assigns each step to a phase. Each step is a `fn(&Ctx) -> Result<(), String>`
-//! from [`crate::steps`]. `after` names must match other step names exactly; an unknown or cyclic name makes
-//! that step wait forever, because the runner has no cycle detection.
+//! from [`crate::steps`]. `after` names must match other step names exactly. [`crate::engine::runner::validate`] rejects unknown
+//! names, duplicates and cycles, and the tests at the bottom of this file run it on the real graph.
 //!
 //! ## Dependencies (`A <- B` means B waits for A)
 //!
@@ -81,4 +81,36 @@ pub fn all(want_strict: bool) -> Vec<Step> {
         }
     }
     v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::{phases, runner};
+
+    #[test]
+    fn graph_is_valid_with_and_without_strict() {
+        for strict in [false, true] {
+            runner::validate(&all(strict)).unwrap_or_else(|e| panic!("strict={strict}: {e}"));
+        }
+    }
+
+    #[test]
+    fn every_step_has_a_description_and_a_phase_in_range() {
+        for s in all(true) {
+            assert_ne!(runner::meta(s.name).0, "step", "{} has no entry in runner::meta", s.name);
+            let p = phases::of(s.name);
+            assert!((4..=phases::PHASES.len()).contains(&p), "{} maps to phase {p}", s.name);
+        }
+    }
+
+    #[test]
+    fn a_step_never_runs_before_a_prerequisite_in_an_earlier_phase_is_skipped() {
+        // with --from=N, steps in earlier phases count as done, so a step may not depend on a LATER phase
+        for s in all(true) {
+            for d in s.after {
+                assert!(phases::of(d) <= phases::of(s.name), "{} (phase {}) waits for {d} (phase {})", s.name, phases::of(s.name), phases::of(d));
+            }
+        }
+    }
 }
