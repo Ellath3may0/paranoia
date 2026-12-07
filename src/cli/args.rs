@@ -49,12 +49,18 @@ pub fn usage() {
 /// `--passwords-fd` silently becomes -1 (prompt interactively).
 ///
 /// # Errors
-/// Returns the message to print for an unknown option or an unknown `--from` phase.
+/// Returns the message to print for an unknown option, an unknown or missing `--from` phase, or an invalid
+/// `--passwords-fd`, `--watch` or `--baseline-sha256` value.
 pub fn parse(argv: impl Iterator<Item = String>) -> Result<Parsed, String> {
     let mut args: Vec<String> = vec![];
     let mut it = argv;
     while let Some(a) = it.next() { // accept both `--from X` and `--from=X`
-        if a == "--from" { if let Some(v) = it.next() { args.push(format!("--from={v}")); continue; } }
+        if a == "--from" {
+            match it.next() {
+                Some(v) => { args.push(format!("--from={v}")); continue; }
+                None => return Err("--from needs a value (a phase number or name). Try --list-phases.".into()),
+            }
+        }
         args.push(a);
     }
     let mut o = Options { from: 1, demo: false, verbose: false, no_pkg: false, no_pw: false, strict: false, watch: 0, pw_fd: -1, baseline_pin: None, raw: vec![] };
@@ -71,14 +77,100 @@ pub fn parse(argv: impl Iterator<Item = String>) -> Result<Parsed, String> {
                 Some(n) => o.from = n,
                 None => return Err(format!("Unknown phase '{}'. Try --list-phases.", &w[7..])),
             },
-            w if w.starts_with("--baseline-sha256=") => o.baseline_pin = Some(w[18..].to_lowercase()),
-            w if w.starts_with("--passwords-fd=") => o.pw_fd = w[15..].parse().unwrap_or(-1),
+            w if w.starts_with("--baseline-sha256=") => {
+                let h = w[18..].to_lowercase();
+                if h.len() != 64 || !h.bytes().all(|b| b.is_ascii_hexdigit()) { return Err(format!("--baseline-sha256 expects 64 hex characters, got '{}'.", &w[18..])); }
+                o.baseline_pin = Some(h);
+            }
+            w if w.starts_with("--passwords-fd=") => match w[15..].parse::<i32>() {
+                Ok(n) if n >= 0 => o.pw_fd = n,
+                _ => return Err(format!("--passwords-fd expects a file descriptor number, got '{}'.", &w[15..])),
+            },
             "--watch" => o.watch = 60,
-            w if w.starts_with("--watch=") => o.watch = w[8..].parse().unwrap_or(60).max(10),
+            w if w.starts_with("--watch=") => match w[8..].parse::<u64>() {
+                Ok(n) => o.watch = n.max(10),
+                Err(_) => return Err(format!("--watch expects a number of seconds, got '{}'.", &w[8..])),
+            },
             "-h" | "--help" => { usage(); return Ok(Parsed::Done); }
             other => return Err(format!("Unknown option: {other}")),
         }
     }
     o.raw = args;
     Ok(Parsed::Run(o))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn opts(a: &[&str]) -> Options {
+        match parse(a.iter().map(|s| s.to_string())) { Ok(Parsed::Run(o)) => o, Ok(Parsed::Done) => panic!("{a:?} was treated as informational"), Err(e) => panic!("{a:?}: {e}") }
+    }
+    fn err(a: &[&str]) -> String {
+        match parse(a.iter().map(|s| s.to_string())) { Err(e) => e, _ => panic!("{a:?} was accepted") }
+    }
+
+    #[test]
+    fn defaults() {
+        let o = opts(&[]);
+        assert_eq!((o.from, o.demo, o.verbose, o.no_pkg, o.no_pw, o.strict, o.watch, o.pw_fd), (1, false, false, false, false, false, 0, -1));
+        assert!(o.baseline_pin.is_none() && o.raw.is_empty());
+    }
+
+    #[test]
+    fn flags() {
+        let o = opts(&["--no-apt", "--no-passwords", "--strict", "-v", "--demo-ui"]);
+        assert!(o.no_pkg && o.no_pw && o.strict && o.verbose && o.demo);
+        assert!(opts(&["--report-only"]).no_pkg);
+        assert!(opts(&["--verbose"]).verbose);
+    }
+
+    #[test]
+    fn from_accepts_a_number_a_name_and_both_spellings() {
+        assert_eq!(opts(&["--from=6"]).from, 6);
+        assert_eq!(opts(&["--from", "packages"]).from, 6);
+        assert_eq!(opts(&["--from=PACKAGES"]).from, 6);
+    }
+
+    #[test]
+    fn from_is_normalised_for_the_re_exec() {
+        assert_eq!(opts(&["--no-apt", "--from", "5", "-v"]).raw, ["--no-apt", "--from=5", "-v"]);
+    }
+
+    #[test]
+    fn from_errors() {
+        assert!(err(&["--from", "nope"]).contains("Unknown phase 'nope'"));
+        assert!(err(&["--from=0"]).contains("Unknown phase"));
+        assert!(err(&["--from=10"]).contains("Unknown phase"));
+        assert!(err(&["--from"]).contains("needs a value"));
+    }
+
+    #[test]
+    fn unknown_options_are_rejected() {
+        assert_eq!(err(&["--frobnicate"]), "Unknown option: --frobnicate");
+    }
+
+    #[test]
+    fn watch_defaults_to_60_and_is_clamped_to_10() {
+        assert_eq!(opts(&["--watch"]).watch, 60);
+        assert_eq!(opts(&["--watch=120"]).watch, 120);
+        assert_eq!(opts(&["--watch=5"]).watch, 10);
+        assert!(err(&["--watch=soon"]).contains("--watch expects"));
+        assert!(err(&["--watch=-1"]).contains("--watch expects"));
+    }
+
+    #[test]
+    fn passwords_fd_must_be_a_descriptor_number() {
+        assert_eq!(opts(&["--passwords-fd=3"]).pw_fd, 3);
+        assert!(err(&["--passwords-fd=x"]).contains("--passwords-fd expects"));
+        assert!(err(&["--passwords-fd=-1"]).contains("--passwords-fd expects"));
+    }
+
+    #[test]
+    fn baseline_pin_must_be_64_hex_characters_and_is_lowercased() {
+        let h = "AB".repeat(32);
+        assert_eq!(opts(&[&format!("--baseline-sha256={h}")]).baseline_pin.unwrap(), "ab".repeat(32));
+        assert!(err(&["--baseline-sha256=abc"]).contains("64 hex"));
+        assert!(err(&[&format!("--baseline-sha256={}", "g".repeat(64))]).contains("64 hex"));
+    }
 }
