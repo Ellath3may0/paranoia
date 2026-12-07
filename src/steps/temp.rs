@@ -1,4 +1,4 @@
-//! Temporary-file cleanup, registry step `temp_files` (after `network_recheck`; no apt).
+//! Temporary-file cleanup, registry step `temp_files` (after `network_recheck` and `memory_only`; no apt).
 //!
 //! Empties `/tmp`, `/var/tmp`, `/dev/shm`, `/var/crash` and `/root/.cache`, where droppers and staged payloads
 //! usually live. Entries used by running services are preserved (see [`run`]). The `mounts` step waits for it.

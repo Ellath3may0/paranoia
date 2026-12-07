@@ -17,7 +17,8 @@
 //!                                                                         v    v
 //! firewall  <- purge, remote_tools, sysctl, lpe, passwords (and strict, with --strict)
 //! network_recheck <- firewall
-//! permissions, mail_php, temp_files, memory_only, persistence <- network_recheck
+//! permissions, mail_php, memory_only, persistence <- network_recheck
+//! temp_files <- network_recheck, memory_only (so a payload memory_only kills can then be wiped)
 //! audit  <- permissions
 //! mounts <- memory_only, temp_files
 //! daemon_reload <- permissions, mail_php, temp_files, memory_only, audit, persistence, mounts
@@ -66,7 +67,7 @@ pub fn all(want_strict: bool) -> Vec<Step> {
         s("network_recheck", &["firewall"], false, network::run),
         s("permissions", &["network_recheck"], false, perms::permissions),
         s("mail_php", &["network_recheck"], false, misc::mail_php),
-        s("temp_files", &["network_recheck"], false, temp::run),
+        s("temp_files", &["network_recheck", "memory_only"], false, temp::run),
         s("memory_only", &["network_recheck"], false, misc::memory_only),
         s("audit", &["permissions"], false, audit::run),
         s("persistence", &["network_recheck"], false, persist::run),

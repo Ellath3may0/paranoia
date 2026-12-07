@@ -132,6 +132,7 @@ flowchart LR
   N --> PM[permissions] --> A[audit]
   N --> M[mail_php]
   N --> T[temp_files]
+  MO --> T
   N --> MO[memory_only]
   T --> MT[mounts]
   MO --> MT
