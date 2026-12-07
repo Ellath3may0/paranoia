@@ -165,7 +165,7 @@ paranoia/
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Dev setup, branch and commit conventions, how to add a step. |
 ## Status
 
-The tool has been run end to end on an Ubuntu 22.04 VM. Ubuntu 24.04 is untested, and there are no automated tests yet. Plans and past decisions are in [ROADMAP.md](ROADMAP.md).
+The tool has been run end to end on an Ubuntu 22.04 VM. Ubuntu 24.04 is untested. There are unit tests for the pure logic, but nothing yet tests the steps against a real system. Plans and past decisions are in [ROADMAP.md](ROADMAP.md).
 
 
 The code compiles. It has not yet been run end to end.
