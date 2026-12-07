@@ -152,6 +152,12 @@ fn pids_with_comm(f: impl Fn(&str) -> bool) -> Vec<(u32, String)> {
 /// and finish an interrupted dpkg run. Otherwise apt can sit silently on a lock.
 pub fn prepare_apt(c: &crate::ctx::Ctx) {
     let _g = apt_lock();
+    // dbus re-activates packagekit after every stop, so mask it for this boot (runtime mask, gone on reboot) once
+    static MASKED: std::sync::Once = std::sync::Once::new();
+    MASKED.call_once(|| {
+        let units: Vec<&str> = ["packagekit.service", "unattended-upgrades.service"].into_iter().filter(|u| crate::util::unit_exists(u)).collect();
+        if !units.is_empty() { let mut a = vec!["mask", "--runtime", "--now"]; a.extend(units); cmd::run_t("systemctl", &a, 60); }
+    });
     let act = |m: &str| if let Some(s) = crate::vlog::current_step() { crate::vlog::set_activity(&s, m); };
     let bg = |c: &str| ["unattended-upgr", "packagekitd", "apt.systemd.dai", "aptd"].contains(&c);
     let found = pids_with_comm(bg);
