@@ -1,6 +1,6 @@
 //! Password change, session kill, fish/root shell. (Original: step_change_passwords, step_kill_other_sessions,
 //! step_install_fish, step_set_root_shell_to_fish.)
-use crate::{cmd, ctx::Ctx, pkg, util};
+use crate::{infra::cmd, ctx::Ctx, system::pkg, infra::util};
 use std::{collections::HashSet, fs};
 
 pub fn passwords(c: &Ctx) -> Result<(), String> {

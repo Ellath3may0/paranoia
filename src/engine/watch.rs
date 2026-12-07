@@ -1,5 +1,5 @@
 //! P3 `--watch[=SECS]`: re-check the cheap, idempotent things forever and print only NEW warnings.
-use crate::{cmd, ctx::Ctx, preflight, steps::{audit, firewall, misc, network, persist, sysctl}};
+use crate::{infra::cmd, ctx::Ctx, steps::preflight, steps::{audit, firewall, misc, network, persist, sysctl}};
 use std::{collections::HashSet, time::Duration};
 
 pub fn run(c: &Ctx, secs: u64) -> ! {
@@ -15,7 +15,7 @@ pub fn run(c: &Ctx, secs: u64) -> ! {
         let _ = sysctl::run(c);
         let _ = audit::run(c);
         let _ = persist::run(c);
-        crate::fresh::audit_boot_inputs(c);
+        crate::system::boot::audit_boot_inputs(c);
         if !cmd::run("nft", &["list", "ruleset"]).text.contains("hook input") {
             c.warn("WATCH: nftables ruleset missing, reapplying");
             let _ = firewall::run(c);

@@ -1,5 +1,5 @@
 //! Port of step_fix_network. Idempotent; runs first and again as a final re-check.
-use crate::{cmd, config as cf, ctx::Ctx, util};
+use crate::{infra::cmd, config as cf, ctx::Ctx, infra::util};
 use std::{collections::BTreeSet, fs};
 
 fn pick_iface() -> Option<String> {

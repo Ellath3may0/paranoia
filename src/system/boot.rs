@@ -1,6 +1,6 @@
 //! "Is the expensive work needed?" Verdicts rest on content hashes and a baseline taken right after our own
 //! last rebuild. File mtimes are never trusted: obvious time-stomping signs force the slow path (and a warning).
-use crate::{cmd, config as cf, ctx::Ctx, pkg, steps::persist, util};
+use crate::{infra::cmd, config as cf, ctx::Ctx, system::pkg, steps::persist, infra::util};
 use std::{collections::BTreeMap, fs, os::unix::fs::MetadataExt, time::{SystemTime, UNIX_EPOCH}};
 
 /// key<TAB>hash baseline written after a successful rebuild, kept in several places. On load the copies are
@@ -188,13 +188,13 @@ fn inspect_initrd(c: &Ctx, img: &str) {
 pub fn boot_rebuild(c: &Ctx) {
     audit_boot_inputs(c);
     // grub.cfg and the initramfs are independent, so do them at the same time
-    let step = crate::vlog::current_step();
+    let step = crate::infra::vlog::current_step();
     let helper = std::thread::scope(|s| {
-        let h = s.spawn(|| { if let Some(n) = &step { crate::vlog::begin(n); } grub(c); crate::vlog::end() });
+        let h = s.spawn(|| { if let Some(n) = &step { crate::infra::vlog::begin(n); } grub(c); crate::infra::vlog::end() });
         initramfs(c);
         h.join().ok()
     });
-    if let Some(l) = helper { crate::vlog::merge(l); }
+    if let Some(l) = helper { crate::infra::vlog::merge(l); }
 }
 
 /// After a kernel upgrade dpkg built a new initrd from the (already audited) system files. Record initrds that

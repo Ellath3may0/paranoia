@@ -1,5 +1,5 @@
 //! Safe command execution: absolute paths from root-owned dirs, cleared env, optional timeout.
-use crate::vlog;
+use crate::infra::vlog;
 use std::{io::{Read, Write}, os::unix::process::CommandExt, path::Path, process::{Command, Stdio}, sync::{mpsc, Arc, Mutex}, thread, time::{Duration, Instant}};
 
 #[allow(dead_code)]
@@ -31,7 +31,7 @@ fn exec(name: &str, args: &[&str], input: Option<&str>, secs: u64, cwd: Option<&
         let a = args.join(" ");
         vlog::write("slow", &format!("{name} {} took {el}s (exit {})", if a.len() > 160 { format!("{}...", a.chars().take(160).collect::<String>()) } else { a }, o.code));
     }
-    if !o.ok { crate::vlog::note_cmd_fail(name, args, o.code, &o.text); }
+    if !o.ok { crate::infra::vlog::note_cmd_fail(name, args, o.code, &o.text); }
     o
 }
 

@@ -1,5 +1,5 @@
 //! Port of step_check_bootloader and step_remove_schedulers.
-use crate::{cmd, config as cf, ctx::Ctx, pkg, util};
+use crate::{infra::cmd, config as cf, ctx::Ctx, system::pkg, infra::util};
 use std::{fs, path::Path};
 
 fn boot_pkgs() -> Vec<String> { pkg::installed_matching(|p| cf::BOOT_PREFIXES.iter().any(|x| p.starts_with(x))) }
@@ -35,7 +35,7 @@ pub fn bootloader(c: &Ctx) -> Result<(), String> {
         if t.contains("init=/") || t.contains("rd.break") { c.warn(format!("suspicious grub.d script: {}", f.display())); }
     }
     let _ = cmd::run("chown", &["root:root", "/boot/grub/grub.cfg"]);
-    crate::fresh::boot_rebuild(c); // update-grub / update-initramfs only when needed
+    crate::system::boot::boot_rebuild(c); // update-grub / update-initramfs only when needed
     let cfg = util::read("/boot/grub/grub.cfg");
     if cfg.contains("init=/") || cfg.contains("rd.break") || cfg.contains("systemd.unit=") { c.warn("grub.cfg still has suspicious kernel params"); }
     if reinstalled {

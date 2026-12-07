@@ -1,7 +1,7 @@
 //! P3: content audits of ssh, authorized_keys, sudo, accounts, PAM, capabilities, apt hooks.
 //! Mostly report-only; the only automatic fixes are locking empty-password accounts and
 //! disabling unpackaged apt hooks (.disabled is ignored by apt).
-use crate::{cmd, ctx::Ctx, util};
+use crate::{infra::cmd, ctx::Ctx, infra::util};
 use std::{collections::HashMap, fs, os::unix::fs::MetadataExt};
 
 struct Acct { name: String, uid: u32, shell: String, home: String }

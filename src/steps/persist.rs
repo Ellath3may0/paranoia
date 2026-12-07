@@ -1,5 +1,5 @@
 //! P3 persistence sweep (weakness 8). Report-only: unpackaged files in places that execute or load code.
-use crate::{ctx::Ctx, util};
+use crate::{ctx::Ctx, infra::util};
 use std::{fs, path::Path};
 
 pub fn unpackaged(c: &Ctx, dir: &str, tag: &str, grep: &[&str]) {

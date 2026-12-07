@@ -1,6 +1,6 @@
 //! Attackers use chattr +i/+a (and ro remounts, bind mounts over files) to make cleanup silently fail.
 //! This runs first, before any step changes anything, and again on every --watch cycle.
-use crate::{cmd, config as cf, ctx::Ctx, util};
+use crate::{infra::cmd, config as cf, ctx::Ctx, infra::util};
 use std::fs;
 
 pub fn sweep(c: &Ctx) {

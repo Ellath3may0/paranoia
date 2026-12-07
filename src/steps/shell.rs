@@ -1,5 +1,5 @@
 //! Port of step_reset_shell_profiles + reinstall_shell_packages. Runs BEFORE preflight.
-use crate::{cmd, config as cf, ctx::Ctx, pkg, util};
+use crate::{infra::cmd, config as cf, ctx::Ctx, system::pkg, infra::util};
 use std::{ffi::CString, fs};
 
 fn modified() -> Vec<String> {

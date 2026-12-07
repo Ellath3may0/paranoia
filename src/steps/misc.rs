@@ -1,5 +1,5 @@
 //! Port of step_mitigate_kernel_lpes, step_check_mail_and_php, step_stop_memory_only_processes.
-use crate::{cmd, config as cf, ctx::Ctx, util};
+use crate::{infra::cmd, config as cf, ctx::Ctx, infra::util};
 use std::{fs, path::Path};
 
 pub fn lpe(c: &Ctx) -> Result<(), String> {

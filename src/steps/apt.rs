@@ -1,6 +1,6 @@
 //! Port of step_remove_snap, step_start_background_upgrade (now two apt steps) and the purge list.
 //! All of these are registered with apt=true so the runner serialises them.
-use crate::{cmd, config as cf, ctx::Ctx, pkg, util};
+use crate::{infra::cmd, config as cf, ctx::Ctx, system::pkg, infra::util};
 use std::{collections::HashSet, fs};
 
 /// Set once `snap list` times out: snapd is hung, so further snap calls would only burn their timeouts.
@@ -88,7 +88,7 @@ pub fn upgrade(c: &Ctx) -> Result<(), String> {
     let o = pkg::apt(&a, 0);
     c.log(&o.text);
     if o.ok {
-        if tgt.iter().any(|p| p.starts_with("linux-image")) { crate::fresh::adopt_new_initrds(c); }
+        if tgt.iter().any(|p| p.starts_with("linux-image")) { crate::system::boot::adopt_new_initrds(c); }
         Ok(())
     } else { Err("targeted upgrade failed (see main.log)".into()) }
 }

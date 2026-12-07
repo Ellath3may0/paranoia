@@ -1,5 +1,5 @@
 //! Dependency-aware parallel step runner with phases, live progress bars and a final report.
-use crate::{ctx::Ctx, phases, ui, vlog};
+use crate::{ctx::Ctx, engine::phases, infra::ui, infra::vlog};
 use std::{collections::HashSet, sync::{Condvar, Mutex}, time::{Duration, Instant}};
 
 pub struct Step {
@@ -67,7 +67,7 @@ pub fn run_all(ctx: &Ctx, steps: &[Step], from: usize) {
                 let t = Instant::now();
                 shared.lock().unwrap().running.push((st.name, t));
                 vlog::begin(st.name);
-                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { if st.apt && !ctx.no_pkg { crate::pkg::prepare_apt(ctx); } (st.run)(ctx) })).unwrap_or_else(|_| Err(format!("panicked: {}", vlog::take_panic())));
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { if st.apt && !ctx.no_pkg { crate::system::pkg::prepare_apt(ctx); } (st.run)(ctx) })).unwrap_or_else(|_| Err(format!("panicked: {}", vlog::take_panic())));
                 let sl = vlog::end();
                 let secs = t.elapsed().as_secs_f64();
                 let first = |m: &str| m.lines().next().unwrap_or("").to_string();

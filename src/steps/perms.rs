@@ -1,5 +1,5 @@
 //! Port of step_fix_permissions and step_check_binary_integrity.
-use crate::{cmd, config as cf, ctx::Ctx, pkg, util::{self, chmod, lchown, NOID}};
+use crate::{infra::cmd, config as cf, ctx::Ctx, system::pkg, infra::util::{self, chmod, lchown, NOID}};
 use std::{fs, os::unix::fs::{MetadataExt, PermissionsExt}, path::Path};
 
 pub fn permissions(c: &Ctx) -> Result<(), String> {

@@ -1,4 +1,4 @@
-use crate::{cmd, ctx::Ctx};
+use crate::{infra::cmd, ctx::Ctx};
 use std::{fs, os::unix::fs::PermissionsExt};
 
 // Leading '-' = optional key (not present on every kernel).

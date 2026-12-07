@@ -1,5 +1,5 @@
 //! Small fs helpers shared by steps.
-use crate::cmd;
+use crate::infra::cmd;
 use std::{fs, path::PathBuf};
 
 pub fn read(p: &str) -> String { fs::read_to_string(p).unwrap_or_default() }

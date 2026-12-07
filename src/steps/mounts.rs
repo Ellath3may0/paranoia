@@ -1,5 +1,5 @@
 //! P3 mount hardening: /tmp, /var/tmp, /dev/shm noexec,nosuid,nodev and /proc hidepid=2. Live now plus fstab for next boot.
-use crate::{cmd, ctx::Ctx, util};
+use crate::{infra::cmd, ctx::Ctx, infra::util};
 
 fn mounted(p: &str) -> bool { util::read("/proc/mounts").lines().any(|l| l.split_whitespace().nth(1) == Some(p)) }
 

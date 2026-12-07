@@ -1,6 +1,6 @@
 //! Verbose detail: per-step warnings, failed-command output and panics always go to verbose.log;
 //! `--verbose` also prints them to the terminal. Step context is thread-local (one thread per step).
-use crate::ui;
+use crate::infra::ui;
 use std::{cell::RefCell, collections::HashMap, fs::OpenOptions, io::Write, path::Path, sync::{atomic::{AtomicBool, AtomicUsize, Ordering}, Mutex, OnceLock}, time::Instant};
 
 static FILE: Mutex<Option<std::fs::File>> = Mutex::new(None);

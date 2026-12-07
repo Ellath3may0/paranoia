@@ -1,5 +1,5 @@
 //! Port of step_build_nftables_firewall and step_disable_remote_access_tools.
-use crate::{cmd, config as cf, ctx::Ctx, pkg, util};
+use crate::{infra::cmd, config as cf, ctx::Ctx, system::pkg, infra::util};
 
 fn ports(p: &[u16]) -> String { p.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(", ") }
 

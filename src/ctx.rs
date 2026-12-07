@@ -35,7 +35,7 @@ impl Ctx {
     pub fn warn(&self, m: impl Into<String>) {
         let m = m.into();
         self.log(&format!("WARN {m}"));
-        crate::vlog::note_warn(&m);
+        crate::infra::vlog::note_warn(&m);
         if let Ok(mut w) = self.warnings.lock() { w.push(m); }
     }
     /// Preflight finding: kept separately (gates the password prompt) and also shown in the final report.
@@ -47,7 +47,7 @@ impl Ctx {
     pub fn is_ancestor(&self, pid: u32) -> bool { self.ancestors.contains(&pid) }
     pub fn report_only(&self, m: &str) { self.warn(format!("REPORT-ONLY (not done): {m}")); }
     /// Rebuild the owned-path index (call after packages were installed or removed).
-    pub fn reindex(&self) { *self.owned.write().unwrap() = Some(crate::pkg::build_owned_index()); }
+    pub fn reindex(&self) { *self.owned.write().unwrap() = Some(crate::system::pkg::build_owned_index()); }
     /// True if an installed package ships PATH (symlinks resolved, /usr merged).
     pub fn is_owned(&self, p: &str) -> bool {
         let r = std::fs::canonicalize(p).unwrap_or_else(|_| PathBuf::from(p));

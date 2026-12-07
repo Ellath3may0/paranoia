@@ -1,6 +1,6 @@
 //! P3 `--strict`: do not trust /var/lib/dpkg/info md5sums. Download the installed version of each critical package,
 //! extract it, and compare every file with what is on disk. Relies on apt's signed-repo chain, not on local dpkg state.
-use crate::{cmd, config as cf, ctx::Ctx, pkg, util};
+use crate::{infra::cmd, config as cf, ctx::Ctx, system::pkg, infra::util};
 use std::{fs, path::Path};
 
 pub fn run(c: &Ctx) -> Result<(), String> {

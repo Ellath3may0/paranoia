@@ -1,5 +1,5 @@
 //! Keylogger/rootkit checks that run before any password is typed.
-use crate::{cmd, config as cf, ctx::Ctx, pkg, util};
+use crate::{infra::cmd, config as cf, ctx::Ctx, system::pkg, infra::util};
 use std::{collections::HashSet, fs, path::Path};
 
 fn pids() -> Vec<u32> {
@@ -141,7 +141,7 @@ pub fn run(c: &Ctx) -> bool {
     println!("\n--- Pre-flight findings ---");
     for l in &f { println!("{l}"); }
     println!();
-    crate::prompt::confirm("Findings above. Enter passwords anyway? [y/N] ")
+    crate::infra::prompt::confirm("Findings above. Enter passwords anyway? [y/N] ")
 }
 
 /// Cheap subset for --watch: no prompts, no package work.
