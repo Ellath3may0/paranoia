@@ -37,7 +37,7 @@ pub fn sweep(c: &Ctx) {
             if cmd::run("mount", &["-o", "remount,rw", mp]).ok { c.finding(format!("{mp} was mounted read-only, remounted read-write")); }
             else { c.finding(format!("{mp} is mounted read-only and could not be remounted, changes there will fail")); }
         }
-        if cf::IMMUTABLE_SWEEP.iter().any(|r| mp.starts_with(r)) && fs::metadata(mp).map_or(false, |m| m.is_file()) {
+        if cf::IMMUTABLE_SWEEP.iter().any(|r| mp.starts_with(r)) && fs::metadata(mp).is_ok_and(|m| m.is_file()) {
             c.finding(format!("a file is bind-mounted over {mp} (source {src}): the real file underneath is hidden"));
         }
     }

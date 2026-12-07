@@ -54,7 +54,7 @@ pub fn remove_snap(c: &Ctx) -> Result<(), String> {
         let mut keep = false;
         for s in snaps().into_iter().filter(|s| cf::SCORED_SNAP_REGEX.iter().any(|r| s.contains(r))) {
             let cand = cmd::run("apt-cache", &["policy", &s]).text.lines()
-                .any(|l| l.trim().strip_prefix("Candidate:").map_or(false, |v| { let v = v.trim(); !v.is_empty() && !v.starts_with('(') }));
+                .any(|l| l.trim().strip_prefix("Candidate:").is_some_and(|v| { let v = v.trim(); !v.is_empty() && !v.starts_with('(') }));
             if cand && pkg::apt(&["install", &s], 0).ok {
                 c.warn(format!("migrated snap {s} to apt: copy its config/data manually"));
                 migrated.push(s);

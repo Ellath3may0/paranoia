@@ -95,7 +95,7 @@ impl Ctx {
         let s: &str = s.strip_prefix("/usr").unwrap_or(&*s);
         if let Some(set) = self.owned.read().unwrap().as_ref() { return set.contains(s); }
         self.reindex();
-        self.owned.read().unwrap().as_ref().map_or(false, |x| x.contains(s))
+        self.owned.read().unwrap().as_ref().is_some_and(|x| x.contains(s))
     }
 }
 

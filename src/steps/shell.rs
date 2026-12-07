@@ -39,9 +39,9 @@ fn local_accounts() -> Vec<(String, u32, u32, String)> {
         let f: Vec<&str> = l.split(':').collect();
         if f.len() < 7 { return None; }
         let (uid, gid): (u32, u32) = (f[2].parse().ok()?, f[3].parse().ok()?);
-        let want = uid == 0 || (uid >= 1000 && uid < 65534) || cf::LOCAL_ADMIN_ACCOUNTS.contains(&f[0]);
+        let want = uid == 0 || (1000..65534).contains(&uid) || cf::LOCAL_ADMIN_ACCOUNTS.contains(&f[0]);
         let home = f[5];
-        (want && home.starts_with('/') && home != "/" && fs::metadata(home).map_or(false, |m| m.is_dir()))
+        (want && home.starts_with('/') && home != "/" && fs::metadata(home).is_ok_and(|m| m.is_dir()))
             .then(|| (f[0].to_string(), uid, gid, home.to_string()))
     }).collect()
 }

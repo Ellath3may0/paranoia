@@ -56,7 +56,7 @@ pub fn lpe(c: &Ctx) -> Result<(), String> {
 /// meaning almost anyone may relay mail.
 fn broad_net(s: &str) -> bool {
     s.split([' ', ',']).filter(|t| !t.is_empty()).any(|t| {
-        t == "0.0.0.0/0" || t == "::/0" || (t.contains('.') && t.split_once('/').and_then(|x| x.1.parse::<u8>().ok()).map_or(false, |n| n < 16))
+        t == "0.0.0.0/0" || t == "::/0" || (t.contains('.') && t.split_once('/').and_then(|x| x.1.parse::<u8>().ok()).is_some_and(|n| n < 16))
     })
 }
 
@@ -87,7 +87,7 @@ pub fn mail_php(c: &Ctx) -> Result<(), String> {
         if cmd::run("doveconf", &["-h", "ssl"]).text.trim() == "no" { c.warn("DOVECOT: ssl = no"); }
         if cmd::run("doveconf", &["-h", "disable_plaintext_auth"]).text.trim() == "no" { c.warn("DOVECOT: disable_plaintext_auth = no"); }
     }
-    for f in util::walk("/etc/php").into_iter().filter(|p| p.file_name().map_or(false, |n| n == "php.ini")) {
+    for f in util::walk("/etc/php").into_iter().filter(|p| p.file_name().is_some_and(|n| n == "php.ini")) {
         for l in util::read(&f.to_string_lossy()).lines() {
             let Some((k, v)) = l.split_once('=') else { continue };
             let (k, v) = (k.trim().to_lowercase(), v.trim().to_lowercase());
@@ -100,11 +100,11 @@ pub fn mail_php(c: &Ctx) -> Result<(), String> {
     for root in ["/usr/share/roundcube", "/var/lib/roundcube", "/var/www", "/opt"] {
         for f in util::walk(root) {
             let Some(d) = f.parent() else { continue };
-            if d.file_name().map_or(false, |n| n == "installer") && d.parent().map_or(false, |p| p.join("program/include/iniset.php").exists() || d.to_string_lossy().contains("oundcube")) {
+            if d.file_name().is_some_and(|n| n == "installer") && d.parent().is_some_and(|p| p.join("program/include/iniset.php").exists() || d.to_string_lossy().contains("oundcube")) {
                 let w = format!("ROUNDCUBE installer dir present: {}", d.display());
                 if !c.warnings.lock().unwrap().contains(&w) { c.warn(w); }
             }
-            if f.extension().map_or(false, |e| e == "php") && (root == "/var/www" || root == "/usr/share/roundcube") && has_phpinfo(&util::read(&f.to_string_lossy())) {
+            if f.extension().is_some_and(|e| e == "php") && (root == "/var/www" || root == "/usr/share/roundcube") && has_phpinfo(&util::read(&f.to_string_lossy())) {
                 c.warn(format!("phpinfo() found: {}", f.display()));
             }
         }

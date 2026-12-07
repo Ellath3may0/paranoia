@@ -123,7 +123,7 @@ pub fn schedulers(c: &Ctx) -> Result<(), String> {
     let mut tdirs: Vec<String> = ["/etc/systemd/system", "/run/systemd/system", "/etc/systemd/user", "/usr/local/lib/systemd/system", "/root/.config/systemd/user"].iter().map(|s| s.to_string()).collect();
     for e in fs::read_dir("/home").into_iter().flatten().flatten() { tdirs.push(format!("{}/.config/systemd/user", e.path().display())); }
     let mut timers = vec![];
-    for d in &tdirs { for f in util::walk(d) { if f.extension().map_or(false, |x| x == "timer") { timers.push(f); } } }
+    for d in &tdirs { for f in util::walk(d) { if f.extension().is_some_and(|x| x == "timer") { timers.push(f); } } }
     for t in &timers {
         let s = t.to_string_lossy().into_owned();
         archive(&files, &s);
@@ -169,7 +169,7 @@ pub fn schedulers(c: &Ctx) -> Result<(), String> {
     for b in cf::SCHED_BINS { if let Some(p) = cmd::find(b) { util::lock_binary(c, &p); } }
     for b in ["crontab", "at", "atd", "cron"] {
         if let Some(p) = cmd::find(b) {
-            if fs::metadata(&p).map_or(false, |m| std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o111 != 0) { c.warn(format!("SCHEDULERS: {b} still executable")); }
+            if fs::metadata(&p).is_ok_and(|m| std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o111 != 0) { c.warn(format!("SCHEDULERS: {b} still executable")); }
         }
     }
     Ok(())

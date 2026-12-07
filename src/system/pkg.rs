@@ -36,7 +36,7 @@ pub fn build_owned_index() -> HashSet<String> {
     if let Ok(rd) = std::fs::read_dir(INFO) {
         for e in rd.flatten() {
             let p = e.path();
-            if p.extension().map_or(false, |x| x == "list") {
+            if p.extension().is_some_and(|x| x == "list") {
                 if let Ok(t) = std::fs::read_to_string(&p) {
                     for l in t.lines() {
                         set.insert(l.strip_prefix("/usr").filter(|_| l.starts_with("/usr/")).unwrap_or(l).to_string());
@@ -181,7 +181,7 @@ static LAST_UPDATE: Mutex<Option<Instant>> = Mutex::new(None);
 /// update, so concurrent callers wait for it and then reuse its result.
 pub fn update_once(quick: bool) -> cmd::Out {
     let mut g = LAST_UPDATE.lock().unwrap_or_else(|e| e.into_inner());
-    if g.map_or(false, |t| t.elapsed().as_secs() < 900) { return cmd::Out { ok: true, code: 0, text: "apt lists already refreshed earlier in this run".into() }; }
+    if g.is_some_and(|t| t.elapsed().as_secs() < 900) { return cmd::Out { ok: true, code: 0, text: "apt lists already refreshed earlier in this run".into() }; }
     let o = if quick { apt_quick(&["update"], 120) } else { apt(&["update"], 0) };
     if o.ok { *g = Some(Instant::now()); }
     o
@@ -244,7 +244,7 @@ pub fn prepare_apt(c: &crate::ctx::Ctx) {
         std::thread::sleep(Duration::from_secs(2));
     }
     let audit = cmd::run_t("dpkg", &["--audit"], 60).text;
-    if !audit.trim().is_empty() || std::fs::read_dir("/var/lib/dpkg/updates").map_or(false, |d| d.flatten().next().is_some()) {
+    if !audit.trim().is_empty() || std::fs::read_dir("/var/lib/dpkg/updates").is_ok_and(|d| d.flatten().next().is_some()) {
         c.warn(format!("APT: interrupted dpkg state found, running dpkg --configure -a ({})", audit.lines().find(|l| !l.trim().is_empty()).unwrap_or("pending updates").trim()));
         act("dpkg --configure -a");
         let o = cmd::run_t("dpkg", &["--configure", "-a"], 600);

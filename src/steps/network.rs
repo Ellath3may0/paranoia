@@ -182,11 +182,11 @@ fn netplan(c: &Ctx, iface: &str) {
         let _ = fs::create_dir_all(&b);
         cmd::run("cp", &["-a", "/etc/netplan/.", &b]);
     }
-    for p in util::files_in("/etc/netplan") { if p.extension().map_or(false, |e| e == "yaml") { let _ = fs::remove_file(p); } }
+    for p in util::files_in("/etc/netplan") { if p.extension().is_some_and(|e| e == "yaml") { let _ = fs::remove_file(p); } }
     let y = format!("network:\n  version: 2\n  renderer: {renderer}\n  ethernets:\n    {iface}:\n      dhcp4: false\n      dhcp6: false\n      accept-ra: false\n      addresses: [{}]\n      routes:\n        - to: default\n          via: {}\n      nameservers:\n        addresses: [{}]\n", cf::WANT_CIDR, cf::WANT_GW, cf::WANT_DNS);
     let _ = util::write_file(mine, &y, 0o600);
     if !cmd::run("netplan", &["generate"]).ok { c.warn("NETWORK: netplan generate failed, config will not persist"); }
-    if util::files_in("/etc/systemd/network").iter().any(|p| p.extension().map_or(false, |e| e == "network")) {
+    if util::files_in("/etc/systemd/network").iter().any(|p| p.extension().is_some_and(|e| e == "network")) {
         c.warn("NETWORK: leftover /etc/systemd/network/*.network files, review");
     }
 }

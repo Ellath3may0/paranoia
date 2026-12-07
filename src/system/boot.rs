@@ -113,7 +113,7 @@ fn hash_file(p: &str) -> Option<String> { pkg::sha256_file(p) }
 fn hash_tree(paths: &[&str]) -> String {
     let mut lines = vec![];
     for p in paths {
-        let files = if fs::symlink_metadata(p).map_or(false, |m| m.is_dir()) { util::walk(p) } else { vec![std::path::PathBuf::from(p)] };
+        let files = if fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()) { util::walk(p) } else { vec![std::path::PathBuf::from(p)] };
         for f in files {
             let s = f.to_string_lossy().into_owned();
             if fs::symlink_metadata(&s).is_err() { continue; }
@@ -147,7 +147,7 @@ pub fn stomp_signs(path: &str) -> Vec<String> {
 /// Regular files named `/boot/initrd.img-*` (the `initrd.img` symlinks are excluded).
 fn initrds() -> Vec<String> {
     util::files_in("/boot").into_iter()
-        .filter(|p| p.file_name().map_or(false, |n| n.to_string_lossy().starts_with("initrd.img-")) && fs::symlink_metadata(p).map_or(false, |m| m.is_file()))
+        .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("initrd.img-")) && fs::symlink_metadata(p).is_ok_and(|m| m.is_file()))
         .map(|p| p.display().to_string()).collect()
 }
 
@@ -250,7 +250,7 @@ fn inspect_initrd(c: &Ctx, img: &str) {
     let bins = ["usr/bin/", "usr/sbin/", "bin/", "sbin/"];
     let mut bad: Vec<String> = vec![];
     for f in util::walk(&d) {
-        if !fs::symlink_metadata(&f).map_or(false, |m| m.is_file()) { continue; }
+        if !fs::symlink_metadata(&f).is_ok_and(|m| m.is_file()) { continue; }
         let rel = f.strip_prefix(&dir).unwrap().to_string_lossy().into_owned();
         let rel = match rel.split_once('/') { Some(("early" | "early2", _)) => continue, Some(("main", r)) => r.to_string(), _ => rel.clone() };
         if rel.ends_with("/ORDER") || ["conf/", "etc/", "var/", "run/"].iter().any(|p| rel.starts_with(p)) || rel.contains("lib/modules/") { continue; }

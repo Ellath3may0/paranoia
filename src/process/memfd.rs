@@ -43,7 +43,7 @@ pub fn reexec(args: &[String], user: &str) {
         ].iter().filter_map(|e| CString::new(e.as_str()).ok()).collect();
         let mut envp: Vec<*const libc::c_char> = envs.iter().map(|c| c.as_ptr()).collect();
         envp.push(std::ptr::null());
-        libc::syscall(libc::SYS_execveat, fd, b"\0".as_ptr(), argv.as_ptr(), envp.as_ptr(), libc::AT_EMPTY_PATH);
+        libc::syscall(libc::SYS_execveat, fd, c"".as_ptr(), argv.as_ptr(), envp.as_ptr(), libc::AT_EMPTY_PATH);
         libc::close(fd); // only reached if exec failed; carry on from disk copy
     }
 }

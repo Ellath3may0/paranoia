@@ -36,7 +36,7 @@ fn read_line(echo: bool, prompt: &str) -> Option<String> {
 ///
 /// No tty, EOF or any other answer (including empty) counts as "no".
 pub fn confirm(prompt: &str) -> bool {
-    read_line(true, prompt).map_or(false, |a| a.starts_with(['y', 'Y']))
+    read_line(true, prompt).is_some_and(|a| a.starts_with(['y', 'Y']))
 }
 
 /// Ask twice, loop until non-empty and matching. None if there is no tty.
