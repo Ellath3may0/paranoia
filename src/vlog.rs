@@ -1,12 +1,13 @@
 //! Verbose detail: per-step warnings, failed-command output and panics always go to verbose.log;
 //! `--verbose` also prints them to the terminal. Step context is thread-local (one thread per step).
 use crate::ui;
-use std::{cell::RefCell, fs::OpenOptions, io::Write, path::Path, sync::{atomic::{AtomicBool, AtomicUsize, Ordering}, Mutex, OnceLock}, time::Instant};
+use std::{cell::RefCell, collections::HashMap, fs::OpenOptions, io::Write, path::Path, sync::{atomic::{AtomicBool, AtomicUsize, Ordering}, Mutex, OnceLock}, time::Instant};
 
 static FILE: Mutex<Option<std::fs::File>> = Mutex::new(None);
 static VERBOSE: AtomicBool = AtomicBool::new(false);
 static CMD_LOGGED: AtomicUsize = AtomicUsize::new(0);
 static T0: OnceLock<Instant> = OnceLock::new();
+static ACT: Mutex<Option<HashMap<String, (String, Instant)>>> = Mutex::new(None);
 
 #[derive(Default)]
 pub struct StepLog { pub warns: Vec<String>, pub fails: Vec<String> }
@@ -40,7 +41,18 @@ pub fn write(tag: &str, msg: &str) {
 }
 
 pub fn begin(name: &str) { STEP.with(|s| *s.borrow_mut() = Some((name.to_string(), StepLog::default()))); }
-pub fn end() -> StepLog { STEP.with(|s| s.borrow_mut().take().map(|x| x.1).unwrap_or_default()) }
+pub fn end() -> StepLog {
+    let t = STEP.with(|s| s.borrow_mut().take());
+    if let Some((n, _)) = &t { clear_activity(n); }
+    t.map(|x| x.1).unwrap_or_default()
+}
+pub fn current_step() -> Option<String> { STEP.with(|s| s.borrow().as_ref().map(|x| x.0.clone())) }
+
+/// Last line of output a step's command printed (shown under its progress bar so a stall is visible).
+pub fn set_activity(step: &str, line: &str) { ACT.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(step.into(), (line.chars().take(200).collect(), Instant::now())); }
+pub fn clear_activity(step: &str) { if let Some(m) = ACT.lock().unwrap_or_else(|e| e.into_inner()).as_mut() { m.remove(step); } }
+/// (text, seconds since it last changed)
+pub fn activity(step: &str) -> Option<(String, u64)> { ACT.lock().ok()?.as_ref()?.get(step).map(|(t, i)| (t.clone(), i.elapsed().as_secs())) }
 
 /// Called by Ctx::warn. Inside a step it is collected for that step's status; outside, shown live with --verbose.
 pub fn note_warn(m: &str) {

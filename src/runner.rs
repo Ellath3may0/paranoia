@@ -71,7 +71,7 @@ pub fn run_all(ctx: &Ctx, steps: &[Step], from: usize) {
                 let t = Instant::now();
                 shared.lock().unwrap().running.push((st.name, t));
                 vlog::begin(st.name);
-                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (st.run)(ctx))).unwrap_or_else(|_| Err(format!("panicked: {}", vlog::take_panic())));
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { if st.apt && !ctx.no_pkg { crate::pkg::prepare_apt(ctx); } (st.run)(ctx) })).unwrap_or_else(|_| Err(format!("panicked: {}", vlog::take_panic())));
                 let sl = vlog::end();
                 let secs = t.elapsed().as_secs_f64();
                 let first = |m: &str| m.lines().next().unwrap_or("").to_string();
@@ -136,6 +136,9 @@ pub fn run_all(ctx: &Ctx, steps: &[Step], from: usize) {
                     ui::bar(cur_earned / cur_total.max(1.0), 14), cur_earned / cur_total.max(1.0) * 100.0, in_cur.len());
                 for (n, t) in &running {
                     b.push_str(&format!(" [{}] {:<30.30} {} ~{:>3.0}% {:>4}s\n", phases::of(n), meta(n).0, ui::bar(prog(n), 20), prog(n) * 100.0, t.elapsed().as_secs()));
+                    if let Some((txt, idle)) = vlog::activity(n) {
+                        b.push_str(&format!("       > {txt}{}\n", if idle >= 10 { format!("  (no output for {idle}s)") } else { String::new() }));
+                    }
                 }
                 b.push_str(&format!("Overall {} ~{:>3.0}%  ETA ~{eta}s  elapsed {el}s\n", ui::bar(overall, 30), overall * 100.0));
                 ui::draw(&b.lines().map(|l| format!("{}\n", ui::fit(l, w))).collect::<String>());

@@ -22,8 +22,8 @@ pub const ALLOWED_TCP: &[u16] = &[22, 25, 80, 110, 143, 443, 465, 587, 993, 995]
 pub const AUTH_PACKAGES: &[&str] = &["libpam-modules", "libpam-modules-bin", "libpam-runtime", "libpam0g", "libpam-krb5", "libpam-sss", "sudo", "login", "passwd", "openssh-server"];
 pub const PAM_DIRS: &[&str] = &["/usr/lib/x86_64-linux-gnu/security", "/usr/lib/aarch64-linux-gnu/security", "/usr/lib/security", "/lib/security"];
 pub const TTY_SNIFFERS: &[&str] = &["script", "ttyrec", "ttysnoop", "logkeys", "lkl", "keylogger"];
-pub const APT_OPTS: &[&str] = &["-y", "-o", "DPkg::Lock::Timeout=1800", "-o", "Dpkg::Options::=--force-confold",
-    "-o", "Acquire::Retries=0", "-o", "Acquire::http::Timeout=30", "-o", "Acquire::https::Timeout=30"];
+pub const APT_OPTS: &[&str] = &["-y", "-o", "DPkg::Lock::Timeout=300", "-o", "Dpkg::Options::=--force-confold",
+    "-o", "Acquire::Retries=0", "-o", "Acquire::ForceIPv4=true", "-o", "Acquire::http::Timeout=30", "-o", "Acquire::https::Timeout=30"];
 pub const REMOTE_UNITS: &[&str] = &["telnet.socket", "telnetd", "xinetd", "inetd", "vsftpd", "proftpd", "pure-ftpd", "tftpd-hpa",
     "smbd", "nmbd", "nfs-server", "snmpd", "xrdp", "vncserver", "x11vnc", "cockpit.socket", "cockpit", "webmin", "openvpn",
     "teamviewerd", "anydesk", "tmate", "autossh"];

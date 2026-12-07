@@ -3,7 +3,7 @@
 A Linux hardening, audit and cleanup tool for Ubuntu, written in Rust. It is a port of `megascript.sh` that fixes the weaknesses of the original: it does not trust `PATH`, it audits persistence mechanisms the script never looked at, and it ships as a single static binary.
 
 > [!WARNING]
-> Paranoia changes networking, passwords, firewall rules, cron/timers, mounts and packages.
+> Paranoia changes networking, passwords, firewall rules, cron/timers, mounts and packages. Take a snapshot and run `sudo ./paranoia --no-apt --no-passwords` on a throwaway VM first. Do not first-run it on your only machine.
 
 ## Contents
 
@@ -52,6 +52,7 @@ sudo ./paranoia [--no-apt|--report-only] [--no-passwords] [--passwords-fd=N] [--
 | `--passwords-fd=N` | Read the user password, then the root password (one per line) from fd `N`. |
 | `-v`, `--verbose` | Print per-step warnings, error details and the output of failed commands in the terminal. Always saved to `verbose.log` either way. |
 | `--from=PHASE` | Resume at a phase (`--from=6` or `--from=packages`), skipping earlier ones. `--from PHASE` also works. |
+| `-V`, `--version` | Print the version and exit. |
 | `--list-phases` | Print the phases and exit. |
 | `--demo-ui` | Preview the progress display with fake 1.5 s steps. Changes nothing, needs root for `/run`. |
 | `--strict` | Verify critical packages against freshly downloaded signed `.deb` files. Needs network and apt lists. |
@@ -171,6 +172,7 @@ paranoia/
 
 - **Expensive work is skipped when provably unnecessary.** `update-grub` runs only if a fresh `grub-mkconfig` differs from the installed `grub.cfg`. `update-initramfs` runs only if the initrd images or their inputs differ from the baseline stored after the last rebuild (`/var/lib/paranoia/state.tsv`; the first run always rebuilds). Decisions use content hashes, never mtimes alone, and signs of time-stomping (future timestamps, zero nanoseconds, ctime far newer than mtime, mtime older than birth time) force the slow path and a warning. `apt-get update` runs once per run. The baseline is stored as five copies (`/var/lib/paranoia`, `/var/backups/paranoia`, `/boot`, `/root/.paranoia`, `/usr/local/share/paranoia`, immutable bit set) that must agree; a missing or disagreeing copy is reported and the majority is used, with no majority meaning no baseline and a rebuild. Each rebuild prints a sha256 fingerprint to record off the machine; pass it back with `--baseline-sha256` to defeat an attacker who rewrites every copy. Before an initrd is replaced, the old one is unpacked and its files compared to the system files they were copied from, and unpackaged files in `/etc/initramfs-tools` and `/etc/grub.d` are flagged. Hashes are sha256. Limits: root can still rewrite all copies without a pinned fingerprint, the first baseline is trust-on-first-use, and the initrd comparison is a heuristic that can false-positive.
 - **Immutable files are handled everywhere.** A startup sweep of `/etc`, `/root`, `/home`, `/boot`, `/usr` and the dpkg/apt/spool/www trees clears `+i` and `+a` through the `FS_IOC_SETFLAGS` ioctl (no `chattr` binary needed) and lists what it cleared as a pre-flight finding. Every later write, and `--watch` each cycle, clears the file and its directory first. paranoia's own locks (`/etc/hosts`, `/etc/resolv.conf`, the baseline copies) are not reported. Read-only remounts of key mount points are fixed, and files bind-mounted over config paths are flagged.
+- **Nothing waits forever.** Every external command runs in its own process group with a timeout (apt: 4 min for `update`, 30 min otherwise, 5 min on the dpkg lock), and a timeout kills the command and its children. Before each apt step paranoia stops Ubuntu's own apt jobs (`unattended-upgrades`, `packagekit`), waits up to 2 min for a foreign dpkg/apt, and runs `dpkg --configure -a` if a previous run was interrupted. apt uses IPv4 only and the static resolver gets `timeout:2 attempts:2`, so a blocked upstream fails fast instead of hanging on DNS. The live display shows each task's latest output line under its bar, with `(no output for Ns)` once it goes quiet, so a stall is visible.
 - **Egress is not filtered.** The firewall drops inbound by default and allows the configured ports; the output policy is `accept`.
 - **Schedulers are removed.** cron, at, anacron and all timers are archived under root's home and masked, except `logrotate`, `systemd-tmpfiles-clean` and `fstrim`.
 - **`/tmp` becomes a `noexec` tmpfs on next boot**, and `/proc` gets `hidepid=2`. Test installers that run from `/tmp`.

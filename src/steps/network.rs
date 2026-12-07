@@ -73,7 +73,7 @@ pub fn run(c: &Ctx) -> Result<(), String> {
     cmd::run("systemctl", &["mask", "systemd-resolved"]);
     util::chattr("/etc/resolv.conf", false);
     let _ = fs::remove_file("/etc/resolv.conf");
-    let _ = util::write_file("/etc/resolv.conf", &format!("nameserver {dns}\n"), 0o644);
+    let _ = util::write_file("/etc/resolv.conf", &format!("nameserver {dns}\noptions timeout:2 attempts:2\n"), 0o644);
     util::chattr("/etc/resolv.conf", true);
     let ns = util::read("/etc/nsswitch.conf");
     let ns: String = ns.lines().map(|l| if l.starts_with("hosts:") { "hosts:          files dns".to_string() } else { l.to_string() }).collect::<Vec<_>>().join("\n") + "\n";

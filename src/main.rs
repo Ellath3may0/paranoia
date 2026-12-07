@@ -2,7 +2,7 @@ mod cmd; mod config; mod ctx; mod fresh; mod phases; mod pkg; mod preflight; mod
 
 use std::{env, ffi::CString, os::unix::{fs::PermissionsExt, process::CommandExt}, process::exit};
 
-fn usage() { println!("Usage: paranoia [--no-apt|--report-only] [--no-passwords] [--verbose] [--from=PHASE] [--list-phases] [--strict] [--baseline-sha256=HEX] [--passwords-fd=N] [--watch[=SECS]]\n  --no-apt        make no package changes, log what would be done\n  --no-passwords  skip the password prompts\n  --passwords-fd=N  read user password then root password (one per line) from fd N, no prompts\n  --baseline-sha256=HEX  require the stored baseline to match this offline-recorded fingerprint\n  --verbose, -v   show per-step warnings and failed-command output in the terminal (always saved to verbose.log)\n  --from=PHASE    resume at a phase (number or name), earlier phases are skipped\n  --list-phases   show the phases and exit\n  --strict        verify critical packages against freshly downloaded signed .debs\n  --watch[=SECS]  after the run, re-check every SECS (default 60) and print new findings"); }
+fn usage() { println!("paranoia {}\nUsage: paranoia [--no-apt|--report-only] [--no-passwords] [--verbose] [--from=PHASE] [--list-phases] [--strict] [--baseline-sha256=HEX] [--passwords-fd=N] [--watch[=SECS]]\n  --no-apt        make no package changes, log what would be done\n  --no-passwords  skip the password prompts\n  --passwords-fd=N  read user password then root password (one per line) from fd N, no prompts\n  --baseline-sha256=HEX  require the stored baseline to match this offline-recorded fingerprint\n  --verbose, -v   show per-step warnings and failed-command output in the terminal (always saved to verbose.log)\n  --from=PHASE    resume at a phase (number or name), earlier phases are skipped\n  --list-phases   show the phases and exit\n  --strict        verify critical packages against freshly downloaded signed .debs\n  --watch[=SECS]  after the run, re-check every SECS (default 60) and print new findings", env!("CARGO_PKG_VERSION")); }
 
 /// Invoking user from SUDO_USER, else the kernel loginuid (not env-spoofable).
 fn invoking_user() -> String {
@@ -83,6 +83,7 @@ fn main() {
             "--no-apt" | "--report-only" => no_pkg = true,
             "--no-passwords" => no_pw = true,
             "--strict" => strict = true,
+            "--version" | "-V" => { println!("paranoia {}", env!("CARGO_PKG_VERSION")); return; }
             "--list-phases" => { phases::print_list(); return; }
             "--demo-ui" => demo = true,
             "--verbose" | "-v" => verbose = true,
@@ -150,8 +151,8 @@ fn demo_ui(from: usize, verbose: bool) {
     type F = fn(&ctx::Ctx) -> Result<(), String>;
     fn nap() { std::thread::sleep(std::time::Duration::from_millis(1500)); }
     fn ok(_: &ctx::Ctx) -> Result<(), String> { nap(); Ok(()) }
-    fn warn(c: &ctx::Ctx) -> Result<(), String> { nap(); c.warn("DEMO: something looked off"); Ok(()) }
-    fn fail(_: &ctx::Ctx) -> Result<(), String> { nap(); cmd::run("ls", &["/nonexistent-demo-path"]); Err("simulated failure: ls exited nonzero".into()) }
+    fn warn(c: &ctx::Ctx) -> Result<(), String> { cmd::run("sh", &["-c", "for i in 1 2 3; do echo streaming line $i; sleep 1; done"]); c.warn("DEMO: something looked off"); Ok(()) }
+    fn fail(_: &ctx::Ctx) -> Result<(), String> { let t = std::time::Instant::now(); let o = cmd::run_t("sh", &["-c", "sleep 30 & sleep 30"], 2); vlog::write("demo", &format!("timeout test: {}s, ok={}, {}", t.elapsed().as_secs(), o.ok, o.text.trim())); cmd::run("ls", &["/nonexistent-demo-path"]); Err("simulated failure: ls exited nonzero".into()) }
     fn boom(_: &ctx::Ctx) -> Result<(), String> { nap(); panic!("demo panic"); }
     let ctx = match ctx::Ctx::new(true, None, "demo".into()) { Ok(c) => c, Err(e) => { eprintln!("demo needs root for /run: {e}"); return; } };
     vlog::init(&ctx.work.join("verbose.log"), verbose);

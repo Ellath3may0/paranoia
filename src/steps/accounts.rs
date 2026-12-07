@@ -73,7 +73,11 @@ pub fn install_fish(c: &Ctx) -> Result<(), String> {
         if cmd::find("fish").is_none() { c.report_only("fish not installed, would run: apt-get update; apt-get install fish"); }
         c.report_only("apt itself should be upgraded (CVE-2026-109518), fixed: 2.4.15ubuntu0.1 (22.04) / 2.8.4ubuntu0.1 (24.04)");
     } else {
-        if !pkg::update_once(false).ok { c.warn("apt update failed"); }
+        let u = pkg::update_once(false);
+        if !u.ok {
+            let why: Vec<&str> = u.text.lines().filter(|l| l.starts_with("Err") || l.starts_with("W:") || l.starts_with("E:") || l.contains("timed out")).take(4).collect();
+            c.warn(format!("apt update failed ({}). Mirrors unreachable? Check DNS/gateway and that outbound 80/443 is allowed. Installs below may fail or stall until their timeouts.", if why.is_empty() { "see verbose.log".to_string() } else { why.join(" | ") }));
+        }
         if !pkg::apt(&["install", "--only-upgrade", "apt"], 0).ok { c.warn("apt self-upgrade failed (CVE-2026-109518)"); }
         if !pkg::apt(&["install", "fish"], 0).ok { c.warn("fish install failed"); }
     }

@@ -2,7 +2,7 @@
 use md5::{Digest, Md5};
 use sha2::Sha256;
 use crate::cmd;
-use std::{collections::HashSet, fs::File, io::Read, sync::Mutex, time::Instant};
+use std::{collections::HashSet, fs::File, io::Read, sync::Mutex, time::{Duration, Instant}};
 
 const INFO: &str = "/var/lib/dpkg/info";
 
@@ -98,6 +98,8 @@ pub fn tampered(pkgs: &[String]) -> Vec<(String, Vec<String>)> {
 
 /// apt-get with the standard non-interactive options (waits up to 30 min for the dpkg lock).
 pub fn apt(args: &[&str], secs: u64) -> cmd::Out {
+    // never wait forever: 0 means the default cap (4 min for update, 30 min for anything that installs)
+    let secs = if secs > 0 { secs } else if args.first() == Some(&"update") { 240 } else { 1800 };
     let mut a: Vec<&str> = crate::config::APT_OPTS.to_vec();
     a.extend(args);
     cmd::run_t("apt-get", &a, secs)
@@ -130,4 +132,41 @@ pub fn sha256_file(p: &str) -> Option<String> {
     let mut b = [0u8; 65536];
     loop { let n = f.read(&mut b).ok()?; if n == 0 { break; } h.update(&b[..n]); }
     Some(h.finalize().iter().map(|x| format!("{x:02x}")).collect())
+}
+
+fn pids_with_comm(f: impl Fn(&str) -> bool) -> Vec<(u32, String)> {
+    std::fs::read_dir("/proc").into_iter().flatten().flatten().filter_map(|e| {
+        let pid: u32 = e.file_name().to_string_lossy().parse().ok()?;
+        let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?.trim().to_string();
+        f(&comm).then_some((pid, comm))
+    }).collect()
+}
+
+/// Called before every apt step: get Ubuntu's own apt jobs out of the way, wait out a foreign dpkg,
+/// and finish an interrupted dpkg run. Otherwise apt can sit silently on a lock.
+pub fn prepare_apt(c: &crate::ctx::Ctx) {
+    let act = |m: &str| if let Some(s) = crate::vlog::current_step() { crate::vlog::set_activity(&s, m); };
+    let bg = |c: &str| ["unattended-upgr", "packagekitd", "apt.systemd.dai", "aptd"].contains(&c);
+    let found = pids_with_comm(bg);
+    if !found.is_empty() {
+        c.warn(format!("APT: stopping background apt jobs holding the package lock: {}", found.iter().map(|(p, n)| format!("{n}({p})")).collect::<Vec<_>>().join(" ")));
+        act("stopping background apt jobs");
+        cmd::run_t("systemctl", &["stop", "unattended-upgrades.service", "packagekit.service", "apt-daily.service", "apt-daily-upgrade.service"], 20);
+        for (p, _) in pids_with_comm(bg) { unsafe { libc::kill(p as i32, libc::SIGTERM); } }
+        std::thread::sleep(Duration::from_secs(3));
+        for (p, _) in pids_with_comm(bg) { unsafe { libc::kill(p as i32, libc::SIGKILL); } }
+    }
+    let busy = || pids_with_comm(|n| ["dpkg", "apt", "apt-get", "aptitude"].contains(&n));
+    let t = Instant::now();
+    while let Some((p, n)) = busy().first().cloned() {
+        if t.elapsed().as_secs() >= 120 { c.warn(format!("APT: {n} (pid {p}) still running after 120s, apt may wait on its lock or fail")); break; }
+        act(&format!("waiting for {n} (pid {p}) to finish ({}s)", t.elapsed().as_secs()));
+        std::thread::sleep(Duration::from_secs(2));
+    }
+    if std::fs::read_dir("/var/lib/dpkg/updates").map_or(false, |d| d.flatten().next().is_some()) {
+        c.warn("APT: interrupted dpkg state found, running dpkg --configure -a");
+        act("dpkg --configure -a");
+        let o = cmd::run_t("dpkg", &["--configure", "-a"], 600);
+        c.log(&o.text);
+    }
 }
