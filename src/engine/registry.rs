@@ -15,7 +15,7 @@
 //!                +-> sysctl ---------------------------------------------+    |
 //!                +-> lpe ------------------------------------------------+    |
 //!                                                                         v    v
-//! firewall  <- purge, remote_tools, sysctl, lpe, passwords
+//! firewall  <- purge, remote_tools, sysctl, lpe, passwords (and strict, with --strict)
 //! network_recheck <- firewall
 //! permissions, mail_php, temp_files, memory_only, persistence <- network_recheck
 //! audit  <- permissions
@@ -46,7 +46,7 @@ fn s(name: &'static str, after: &'static [&'static str], apt: bool, run: fn(&Ctx
 /// Returns every step in declaration order, which mirrors megascript's groups.
 ///
 /// With `want_strict` the extra `strict` step is inserted at index 13 (right after `purge`, before
-/// `firewall`) and depends only on `purge`. See the module docs for the dependency graph and the locking rules.
+/// `firewall`) and depends only on `purge`; `firewall` then also waits for `strict`. See the module docs for the dependency graph and the locking rules.
 pub fn all(want_strict: bool) -> Vec<Step> {
     let mut v = vec![
         s("passwords", &[], false, accounts::passwords),
@@ -73,6 +73,12 @@ pub fn all(want_strict: bool) -> Vec<Step> {
         s("mounts", &["memory_only", "temp_files"], false, mounts::run),
         s("daemon_reload", &["permissions", "mail_php", "temp_files", "memory_only", "audit", "persistence", "mounts"], false, reload::run),
     ];
-    if want_strict { v.insert(13, s("strict", &["purge"], true, strict::run)); }
+    if want_strict {
+        v.insert(13, s("strict", &["purge"], true, strict::run));
+        // strict downloads packages, and the firewall flushes the rules mid-run, so the firewall must wait for it
+        if let Some(f) = v.iter_mut().find(|x| x.name == "firewall") {
+            f.after = &["purge", "remote_tools", "sysctl", "lpe", "passwords", "strict"];
+        }
+    }
     v
 }

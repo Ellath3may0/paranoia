@@ -111,7 +111,7 @@ pub struct Step {
 - Steps never print directly. They use `Ctx::log`, `Ctx::warn`, `Ctx::report_only` and `Ctx::finding`.
 - The graph is declared in one place, `engine::registry::all`. Nothing else knows about ordering.
 
-The current graph (a `strict` step is added between `purge` and `firewall` with `--strict`):
+The current graph (with `--strict`, a `strict` step is added after `purge`, and `firewall` also waits for it):
 
 ```mermaid
 flowchart LR

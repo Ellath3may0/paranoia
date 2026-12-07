@@ -1,7 +1,8 @@
 //! Port of `step_build_nftables_firewall` and `step_disable_remote_access_tools`.
 //!
 //! Registry steps provided: `remote_tools` ([`remote_tools`], after `kill_sessions`, no apt flag) and
-//! `firewall` ([`run`], apt flag; waits for `purge`, `remote_tools`, `sysctl`, `lpe` and `passwords`).
+//! `firewall` ([`run`], apt flag; waits for `purge`, `remote_tools`, `sysctl`, `lpe` and `passwords`, plus
+//! `strict` when `--strict` is given).
 //! Only [`run`] can need apt, and only to install `nftables` when `nft` is missing (reported instead under
 //! `--no-apt`, in which case no firewall is applied).
 //!
