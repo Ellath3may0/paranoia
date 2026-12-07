@@ -63,8 +63,10 @@ pub fn bootloader(c: &Ctx) -> Result<(), String> {
             reinstalled = true;
         }
     }
-    let g: String = util::read("/etc/default/grub").lines().map(|l| if l.trim_start().starts_with("GRUB_CMDLINE") { strip_params(l) } else { l.to_string() }).map(|l| l + "\n").collect();
-    if !g.is_empty() { let _ = fs::write("/etc/default/grub", g); }
+    let orig = util::read("/etc/default/grub");
+    let g: String = orig.lines().map(|l| if l.trim_start().starts_with("GRUB_CMDLINE") { strip_params(l) } else { l.to_string() }).map(|l| l + "\n").collect();
+    // only rewrite when a parameter was actually stripped; an unreadable or blank file is left alone
+    if !orig.trim().is_empty() && g.trim_end() != orig.trim_end() { let _ = util::write_file("/etc/default/grub", &g, 0o644); }
     for f in util::walk("/etc/grub.d") {
         let t = util::read(&f.to_string_lossy());
         if t.contains("init=/") || t.contains("rd.break") { c.warn(format!("suspicious grub.d script: {}", f.display())); }
@@ -78,6 +80,13 @@ pub fn bootloader(c: &Ctx) -> Result<(), String> {
         if !bad.is_empty() { c.warn(format!("UNFIXABLE bootloader tampering, inspect manually: {}", first5(&bad))); }
     }
     Ok(())
+}
+
+/// The service unit that goes with a timer unit path: the same path with the trailing `.timer` replaced by
+/// `.service`. Only the extension changes (a directory such as `/etc/x.timer.d/` is left alone). A path that
+/// does not end in `.timer` is returned unchanged.
+fn service_for(timer: &str) -> String {
+    timer.strip_suffix(".timer").map_or_else(|| timer.to_string(), |base| format!("{base}.service"))
 }
 
 /// Copies `p` (if it exists, symlinks included) into `files_dir`, keeping its absolute path via `cp -a --parents`.
@@ -127,7 +136,7 @@ pub fn schedulers(c: &Ctx) -> Result<(), String> {
     for t in &timers {
         let s = t.to_string_lossy().into_owned();
         archive(&files, &s);
-        archive(&files, &s.replace(".timer", ".service"));
+        archive(&files, &service_for(&s));
         if let Some(u) = util::read(&s).lines().find_map(|l| l.strip_prefix("Unit=")) { archive(&files, &format!("{}/{u}", t.parent().unwrap().display())); }
     }
     c.warn(format!("SCHEDULERS: jobs archived to {dir} (JOBS_SUMMARY.txt lists every entry), {entries} active cron-style entries, {} custom timer files. Review for persistence.", timers.len()));
@@ -173,4 +182,40 @@ pub fn schedulers(c: &Ctx) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strip_params_removes_the_dangerous_parameters() {
+        let l = r#"GRUB_CMDLINE_LINUX_DEFAULT="quiet init=/bin/sh splash rd.break=pre-mount systemd.unit=rescue.target single""#;
+        assert_eq!(strip_params(l), r#"GRUB_CMDLINE_LINUX_DEFAULT="quiet splash""#);
+    }
+
+    #[test]
+    fn strip_params_keeps_similar_looking_words() {
+        let l = r#"GRUB_CMDLINE_LINUX="console=tty0 singleton initramfs.x""#;
+        assert_eq!(strip_params(l), l);
+    }
+
+    #[test]
+    fn strip_params_keeps_text_outside_the_quotes() {
+        let l = r#"GRUB_CMDLINE_LINUX="init=/bin/sh quiet" # emergency"#;
+        assert_eq!(strip_params(l), r#"GRUB_CMDLINE_LINUX="quiet" # emergency"#);
+    }
+
+    #[test]
+    fn strip_params_leaves_unquoted_lines_alone() {
+        assert_eq!(strip_params("GRUB_CMDLINE_LINUX=quiet"), "GRUB_CMDLINE_LINUX=quiet");
+        assert_eq!(strip_params("GRUB_CMDLINE_LINUX=\""), "GRUB_CMDLINE_LINUX=\"");
+    }
+
+    #[test]
+    fn service_for_replaces_only_the_extension() {
+        assert_eq!(service_for("/etc/systemd/system/backup.timer"), "/etc/systemd/system/backup.service");
+        assert_eq!(service_for("/etc/x.timer.d/backup.timer"), "/etc/x.timer.d/backup.service");
+        assert_eq!(service_for("/etc/systemd/system/backup.service"), "/etc/systemd/system/backup.service");
+    }
 }
