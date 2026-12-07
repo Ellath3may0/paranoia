@@ -3,7 +3,7 @@
 A Linux hardening, audit and cleanup tool for Ubuntu, written in Rust. It is a port of `megascript.sh` that fixes the weaknesses of the original: it does not trust `PATH`, it audits persistence mechanisms the script never looked at, and it ships as a single static binary.
 
 > [!WARNING]
-> Paranoia changes networking, passwords, firewall rules, cron/timers, mounts and packages. Take a snapshot and run `sudo ./paranoia --no-apt --no-passwords` on a throwaway VM first. Do not first-run it on your only machine.
+> Paranoia changes networking, passwords, firewall rules, cron/timers, mounts and packages.
 
 ## Contents
 
