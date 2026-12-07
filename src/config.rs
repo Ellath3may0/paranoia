@@ -37,6 +37,9 @@ pub const THREAT_PREFIXES: &[&str] = &["linux-image", "linux-modules", "linux-he
     "roundcube", "mariadb", "mysql", "libsqlite", "sqlite", "libcurl", "curl", "libxml2", "libexpat", "zlib1g", "libgnutls", "gnutls",
     "libgcrypt", "gnupg", "bash", "util-linux", "mount", "libmount", "login", "passwd", "libcap", "libseccomp", "git", "python3", "perl",
     "libperl", "vim", "tar", "cpio", "needrestart", "grub", "shim", "ca-certificates", "apt", "libapt"];
+/// Matched by THREAT_PREFIXES but not worth upgrading here: thousands of files and extra initramfs/grub triggers,
+/// and the fixes are in the kernel image and its modules. They are still listed in skipped_security_upgrades.
+pub const UPGRADE_SKIP_PREFIXES: &[&str] = &["linux-headers", "linux-modules-extra", "linux-generic"];
 pub const BOOT_PREFIXES: &[&str] = &["grub", "shim", "linux-image", "linux-modules"];
 pub const SCHED_PKGS: &[&str] = &["cron", "cron-daemon-common", "anacron", "at", "bcron", "bcron-run", "fcron", "dcron", "cronie", "incron", "systemd-cron", "cron-apt"];
 pub const SCHED_SCORED: &[&str] = &["postfix", "dovecot", "roundcube", "ssh", "krb5", "kerberos", "sssd", "php", "apache", "nginx", "mysql", "mariadb", "postgres", "libpam", "sudo", "ldap", "nftables", "fish"];

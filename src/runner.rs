@@ -9,7 +9,6 @@ pub struct Step {
     pub run: fn(&Ctx) -> Result<(), String>,
 }
 
-static APT_LOCK: Mutex<()> = Mutex::new(());
 static RESULTS: Mutex<Vec<(&'static str, Option<String>)>> = Mutex::new(Vec::new());
 
 struct Shared { done: HashSet<&'static str>, running: Vec<(&'static str, Instant)>, fin_est: f64, fin_secs: f64 }
@@ -64,10 +63,7 @@ pub fn run_all(ctx: &Ctx, steps: &[Step], from: usize) {
                 while !st.after.iter().all(|d| g.done.contains(d)) { g = cv.wait(g).unwrap(); }
                 drop(g);
                 let (d, e) = meta(st.name);
-                let _apt = st.apt.then(|| {
-                    if !ctx.no_pkg { ui::line(&format!("  NOTICE: \"{d}\" may run apt-get and wait for the dpkg lock. Do not interrupt. Log: {}/main.log", ctx.work.display())); }
-                    APT_LOCK.lock().unwrap_or_else(|e| e.into_inner())
-                });
+                if st.apt && !ctx.no_pkg { ui::line(&format!("  NOTICE: \"{d}\" may run apt-get and wait for the dpkg lock. Do not interrupt. Log: {}/main.log", ctx.work.display())); }
                 let t = Instant::now();
                 shared.lock().unwrap().running.push((st.name, t));
                 vlog::begin(st.name);

@@ -96,8 +96,13 @@ pub fn tampered(pkgs: &[String]) -> Vec<(String, Vec<String>)> {
     out
 }
 
+/// Serialises our own apt-get calls (held per call, not per step, so non-apt work in a step can overlap).
+static APT_LOCK: Mutex<()> = Mutex::new(());
+fn apt_lock() -> std::sync::MutexGuard<'static, ()> { APT_LOCK.lock().unwrap_or_else(|e| e.into_inner()) }
+
 /// apt-get with the standard non-interactive options (waits up to 30 min for the dpkg lock).
 pub fn apt(args: &[&str], secs: u64) -> cmd::Out {
+    let _g = apt_lock();
     // never wait forever: 0 means the default cap (4 min for update, 30 min for anything that installs)
     let secs = if secs > 0 { secs } else if args.first() == Some(&"update") { 240 } else { 1800 };
     let mut a: Vec<&str> = crate::config::APT_OPTS.to_vec();
@@ -107,6 +112,7 @@ pub fn apt(args: &[&str], secs: u64) -> cmd::Out {
 
 /// Short-leash apt-get for early steps: 90 s lock wait, no pty, caller supplies the total cap.
 pub fn apt_quick(args: &[&str], secs: u64) -> cmd::Out {
+    let _g = apt_lock();
     let mut a = vec!["-y", "-o", "Dpkg::Options::=--force-confnew", "-o", "DPkg::Lock::Timeout=90", "-o", "Dpkg::Use-Pty=0",
         "-o", "Acquire::Retries=0", "-o", "Acquire::http::Timeout=15", "-o", "Acquire::https::Timeout=15"];
     a.extend(args);
@@ -145,6 +151,13 @@ fn pids_with_comm(f: impl Fn(&str) -> bool) -> Vec<(u32, String)> {
 /// Called before every apt step: get Ubuntu's own apt jobs out of the way, wait out a foreign dpkg,
 /// and finish an interrupted dpkg run. Otherwise apt can sit silently on a lock.
 pub fn prepare_apt(c: &crate::ctx::Ctx) {
+    let _g = apt_lock();
+    // dbus re-activates packagekit after every stop, so mask it for this boot (runtime mask, gone on reboot) once
+    static MASKED: std::sync::Once = std::sync::Once::new();
+    MASKED.call_once(|| {
+        let units: Vec<&str> = ["packagekit.service", "unattended-upgrades.service"].into_iter().filter(|u| crate::util::unit_exists(u)).collect();
+        if !units.is_empty() { let mut a = vec!["mask", "--runtime", "--now"]; a.extend(units); cmd::run_t("systemctl", &a, 60); }
+    });
     let act = |m: &str| if let Some(s) = crate::vlog::current_step() { crate::vlog::set_activity(&s, m); };
     let bg = |c: &str| ["unattended-upgr", "packagekitd", "apt.systemd.dai", "aptd"].contains(&c);
     let found = pids_with_comm(bg);

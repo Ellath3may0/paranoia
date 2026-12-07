@@ -3,8 +3,19 @@
 use crate::{cmd, config as cf, ctx::Ctx, pkg, util};
 use std::{collections::HashSet, fs};
 
+/// Set once `snap list` times out: snapd is hung, so further snap calls would only burn their timeouts.
+static SNAPD_HUNG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn snap_cmd(args: &[&str], secs: u64) -> cmd::Out {
+    use std::sync::atomic::Ordering::Relaxed;
+    if SNAPD_HUNG.load(Relaxed) { return cmd::Out { ok: false, code: 124, text: "snapd is not responding, skipped".into() }; }
+    let o = cmd::run_t("snap", args, secs);
+    if o.code == 124 { SNAPD_HUNG.store(true, Relaxed); }
+    o
+}
+
 fn snaps() -> Vec<String> {
-    cmd::run_t("snap", &["list"], 15).text.lines().skip(1).filter_map(|l| l.split_whitespace().next().map(String::from)).collect()
+    snap_cmd(&["list"], 15).text.lines().skip(1).filter_map(|l| l.split_whitespace().next().map(String::from)).collect()
 }
 
 pub fn remove_snap(c: &Ctx) -> Result<(), String> {
@@ -31,10 +42,11 @@ pub fn remove_snap(c: &Ctx) -> Result<(), String> {
         for _ in 0..3 {
             let apps: Vec<String> = snaps().into_iter().filter(|s| !core(s)).collect();
             if apps.is_empty() { break; }
-            for s in apps { cmd::run_t("snap", &["remove", "--purge", &s], 300); }
+            for s in apps { snap_cmd(&["remove", "--purge", &s], 300); }
         }
-        for s in snaps().into_iter().filter(|s| s != "snapd") { cmd::run_t("snap", &["remove", "--purge", &s], 300); }
-        cmd::run_t("snap", &["remove", "--purge", "snapd"], 300);
+        for s in snaps().into_iter().filter(|s| s != "snapd") { snap_cmd(&["remove", "--purge", &s], 300); }
+        snap_cmd(&["remove", "--purge", "snapd"], 300);
+        if SNAPD_HUNG.load(std::sync::atomic::Ordering::Relaxed) { c.warn("snapd did not answer `snap list`; snap removal was skipped and snapd is purged with apt instead"); }
     }
     cmd::run("systemctl", &["disable", "--now", "snapd.service", "snapd.socket", "snapd.seeded.service"]);
     let mut mounts: Vec<String> = util::read("/proc/mounts").lines().filter_map(|l| l.split_whitespace().nth(1)).filter(|m| m.starts_with("/snap/")).map(String::from).collect();
@@ -58,7 +70,7 @@ fn pending_security() -> Vec<String> {
         .filter_map(|l| l.split_whitespace().nth(1).map(String::from)).collect()
 }
 
-fn threat(p: &str) -> bool { cf::THREAT_PREFIXES.iter().any(|t| p.starts_with(t)) }
+fn threat(p: &str) -> bool { cf::THREAT_PREFIXES.iter().any(|t| p.starts_with(t)) && !cf::UPGRADE_SKIP_PREFIXES.iter().any(|t| p.starts_with(t)) }
 
 /// Targeted security upgrade only (no full upgrade). New kernels still need a reboot.
 pub fn upgrade(c: &Ctx) -> Result<(), String> {
@@ -71,10 +83,14 @@ pub fn upgrade(c: &Ctx) -> Result<(), String> {
     }
     if tgt.is_empty() { return Ok(()); }
     c.log(&format!("targeted security upgrade: {}", tgt.join(" ")));
-    let mut a = vec!["install", "--only-upgrade"]; a.extend(tgt.iter().map(|s| s.as_str()));
+    // unsafe-io skips per-file fsyncs: a big win for kernel unpacks, and a crash here means rerunning anyway
+    let mut a = vec!["-o", "Dpkg::Options::=--force-unsafe-io", "install", "--only-upgrade"]; a.extend(tgt.iter().map(|s| s.as_str()));
     let o = pkg::apt(&a, 0);
     c.log(&o.text);
-    if o.ok { Ok(()) } else { Err("targeted upgrade failed (see main.log)".into()) }
+    if o.ok {
+        if tgt.iter().any(|p| p.starts_with("linux-image")) { crate::fresh::adopt_new_initrds(c); }
+        Ok(())
+    } else { Err("targeted upgrade failed (see main.log)".into()) }
 }
 
 /// Purge unscored remote-access packages (runs after the upgrade).

@@ -22,6 +22,7 @@ pub fn bootloader(c: &Ctx) -> Result<(), String> {
         if c.no_pkg { c.report_only(&format!("bootloader/kernel files failed verification, would reinstall: {} (changed: {})", pk.join(" "), first5(&bad))); }
         else {
             c.warn("bootloader/kernel files failed verification, reinstalling");
+            pkg::prepare_apt(c);
             let mut a = vec!["--reinstall", "install"]; a.extend(pk.iter().map(|s| s.as_str()));
             c.log(&pkg::apt(&a, 0).text);
             reinstalled = true;
@@ -91,7 +92,7 @@ pub fn schedulers(c: &Ctx) -> Result<(), String> {
     c.warn(format!("SCHEDULERS: jobs archived to {dir} (JOBS_SUMMARY.txt lists every entry), {entries} active cron-style entries, {} custom timer files. Review for persistence.", timers.len()));
 
     // 2. daemons
-    for u in cf::SCHED_UNITS { util::kill_unit(u); }
+    util::kill_units(cf::SCHED_UNITS);
     // 3. custom timers removed, then all timers except the keep list
     for t in &timers { let _ = fs::remove_file(t); }
     if let Ok(rd) = fs::read_dir("/var/lib/systemd/linger") { for e in rd.flatten() { let _ = fs::remove_file(e.path()); } }
@@ -100,9 +101,8 @@ pub fn schedulers(c: &Ctx) -> Result<(), String> {
               cmd::run("systemctl", &["list-units", "--all", "--type=timer", "--no-legend", "--plain", "--no-pager"])] {
         for l in o.text.lines() { if let Some(n) = l.split_whitespace().next() { if n.ends_with(".timer") && !n.contains("@.") { names.insert(n.to_string()); } } }
     }
-    for n in names.iter().filter(|n| !cf::KEEP_TIMERS.contains(&n.as_str())) {
-        cmd::run("systemctl", &["stop", n]); cmd::run("systemctl", &["disable", n]); cmd::run("systemctl", &["mask", n]);
-    }
+    let doomed: Vec<&str> = names.iter().map(|n| n.as_str()).filter(|n| !cf::KEEP_TIMERS.contains(n)).collect();
+    util::mask_units(&doomed);
     // 4. delete job data (archive holds copies)
     for p in cf::SCHED_PATHS { let _ = if Path::new(p).is_dir() { fs::remove_dir_all(p) } else { fs::remove_file(p) }; }
 

@@ -19,10 +19,18 @@ pub fn run_cwd(name: &str, args: &[&str], dir: &str, secs: u64) -> Out { exec(na
 
 /// Cap for commands run without an explicit timeout, so no single command can stall a step forever.
 const DEFAULT_SECS: u64 = 120;
+/// Commands at least this slow get a `slow:` line in verbose.log, to show where a run spends its time.
+const SLOW_SECS: u64 = 3;
 
 fn exec(name: &str, args: &[&str], input: Option<&str>, secs: u64, cwd: Option<&str>) -> Out {
     let secs = if secs == 0 { DEFAULT_SECS } else { secs };
+    let t = Instant::now();
     let o = exec_inner(name, args, input, secs, cwd);
+    let el = t.elapsed().as_secs();
+    if el >= SLOW_SECS {
+        let a = args.join(" ");
+        vlog::write("slow", &format!("{name} {} took {el}s (exit {})", if a.len() > 160 { format!("{}...", a.chars().take(160).collect::<String>()) } else { a }, o.code));
+    }
     if !o.ok { crate::vlog::note_cmd_fail(name, args, o.code, &o.text); }
     o
 }

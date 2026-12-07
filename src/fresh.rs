@@ -131,8 +131,21 @@ fn grub(c: &Ctx) {
     let same = g.ok && cur.is_some() && cur == new;
     if same && s.is_empty() { c.log("grub.cfg identical to a fresh generation, update-grub skipped"); let _ = fs::remove_file(&t); return; }
     if g.ok && cur.is_some() && cur != new { c.warn(format!("BOOT: {cfg} differs from a fresh grub-mkconfig (stale or tampered), regenerating")); }
-    c.log(&cmd::run_t("update-grub", &[], 300).text);
+    // update-grub is just `grub-mkconfig -o grub.cfg`: install the file we already generated instead of running it again
+    if g.ok && new.is_some() && install_grub_cfg(&t, cfg) { c.log("grub.cfg replaced with the freshly generated one"); }
+    else { c.log(&cmd::run_t("update-grub", &[], 300).text); }
     let _ = fs::remove_file(&t);
+}
+
+/// Copy `src` next to `dst` and rename over it (atomic), read-only like grub-mkconfig leaves it.
+fn install_grub_cfg(src: &str, dst: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    util::unlock(dst);
+    if let Some(d) = std::path::Path::new(dst).parent() { util::unlock(&d.to_string_lossy()); }
+    let n = format!("{dst}.new");
+    let ok = fs::copy(src, &n).is_ok() && fs::set_permissions(&n, fs::Permissions::from_mode(0o444)).is_ok() && fs::rename(&n, dst).is_ok();
+    if !ok { let _ = fs::remove_file(&n); }
+    ok
 }
 
 /// Unpackaged files in initramfs hook and grub script dirs run as root during every rebuild. The baseline
@@ -172,4 +185,30 @@ fn inspect_initrd(c: &Ctx, img: &str) {
     }
 }
 
-pub fn boot_rebuild(c: &Ctx) { audit_boot_inputs(c); grub(c); initramfs(c); }
+pub fn boot_rebuild(c: &Ctx) {
+    audit_boot_inputs(c);
+    // grub.cfg and the initramfs are independent, so do them at the same time
+    let step = crate::vlog::current_step();
+    let helper = std::thread::scope(|s| {
+        let h = s.spawn(|| { if let Some(n) = &step { crate::vlog::begin(n); } grub(c); crate::vlog::end() });
+        initramfs(c);
+        h.join().ok()
+    });
+    if let Some(l) = helper { crate::vlog::merge(l); }
+}
+
+/// After a kernel upgrade dpkg built a new initrd from the (already audited) system files. Record initrds that
+/// have no baseline yet so the next run does not rebuild everything. Skipped if there is no baseline to extend
+/// or the new image has time-stomp signs.
+pub fn adopt_new_initrds(c: &Ctx) {
+    let mut st = State::load(c);
+    if st.get("initrd-inputs").is_none() { return; }
+    let mut added = 0;
+    for i in initrds() {
+        let key = format!("initrd:{i}");
+        if st.get(&key).is_some() { continue; }
+        if !stomp_signs(&i).is_empty() { c.warn(format!("BOOT: new {i} has time-stomp signs, not added to the baseline")); continue; }
+        if let Some(h) = hash_file(&i) { st.set(key, h); added += 1; }
+    }
+    if added > 0 { c.log(&format!("baseline extended with {added} initrd(s) built by the kernel upgrade")); st.save(c); }
+}
