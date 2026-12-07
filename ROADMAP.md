@@ -6,7 +6,9 @@ Status of the project and what is planned. For how the code is organised, see
 ## Status
 
 The tool has been run end to end on an Ubuntu 22.04 VM (kernel 5.15). Ubuntu 24.04 has not been tested.
-There are no automated tests yet.
+There are 22 unit tests (step-graph validation, invoking-user selection, `/dev/shm` handling). They cover the
+pure logic only: nothing yet exercises the steps against a real system. Tests run on Linux, see
+[CONTRIBUTING.md](CONTRIBUTING.md#tests).
 
 Completed so far:
 
@@ -17,6 +19,10 @@ Completed so far:
 - [x] `postinst` no longer runs the tool (dpkg holds the package lock), plus a guard that forces `--no-apt` under dpkg
 - [x] Shorter critical path: apt lock per call, `bootloader` overlaps the apt chain, batched `systemctl`, lighter security upgrade
 - [x] Library and binary split, layered modules, rustdoc, architecture notes
+- [x] First unit tests, including regression tests on the real step graph
+- [x] The runner refuses an invalid step graph (unknown prerequisite, duplicate, cycle) instead of hanging
+- [x] `firewall` waits for `strict`, and validates its config before clearing any rules
+- [x] The invoking user must be a real account, and `/dev/shm` entries in use are no longer wiped
 
 ## Next
 
@@ -30,7 +36,8 @@ Roughly in priority order.
 
 ### Quality
 
-- [ ] Unit tests for the pure logic: argument parsing, `phases::parse`, `host_of`, `is_fqdn`, `strip_params`, baseline parsing and voting, `stomp_signs`
+- [x] Unit tests for the step graph, `pick_user` and the `/dev/shm` helpers (22 tests)
+- [ ] More unit tests for the remaining pure logic: argument parsing, `phases::parse`, `host_of`, `is_fqdn`, `strip_params`, baseline parsing and voting, `stomp_signs`
 - [ ] A CI workflow: `cargo fmt --check`, `cargo clippy`, `cargo doc` with warnings denied, musl release build
 - [ ] A VM or container based smoke test of `--no-apt --no-passwords`
 
