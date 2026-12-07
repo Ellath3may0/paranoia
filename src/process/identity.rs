@@ -1,6 +1,14 @@
+//! Who started the run, and whether a package manager is our ancestor.
+//!
+//! The invoking user matters because the tool runs as root but must still know which human account to
+//! protect and prompt a password for. Used by [`crate::cli::session`].
 use std::env;
 
-/// Invoking user from SUDO_USER, else the kernel loginuid (not env-spoofable).
+/// Returns the invoking user's name, or an empty string if it cannot be determined.
+///
+/// Order: `MH_USER` (set by [`crate::process::memfd::reexec`], so it survives the re-exec), then `SUDO_USER`,
+/// then the kernel `loginuid` mapped to a name through `/etc/passwd`. The loginuid is the one source an
+/// unprivileged caller cannot spoof through the environment. `MH_USER` is trusted as-is.
 pub fn invoking_user() -> String {
     if let Ok(u) = env::var("MH_USER") { return u; }
     if let Ok(u) = env::var("SUDO_USER") { if !u.is_empty() { return u; } }
@@ -11,6 +19,9 @@ pub fn invoking_user() -> String {
 }
 
 /// True if dpkg or apt is one of our ancestors (we are inside a maintainer script).
+///
+/// Walks the `PPid` chain through `/proc/<pid>/status` up to pid 1 and matches the process names `dpkg`,
+/// `apt`, `apt-get` and `aptitude`. Unreadable entries end the walk and yield `false`.
 pub fn under_package_manager() -> bool {
     let mut pid = std::process::id();
     while pid > 1 {

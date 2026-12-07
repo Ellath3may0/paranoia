@@ -1,8 +1,28 @@
+//! The real run: process setup, startup phases 1 to 4, then hand-off to the engine.
+//!
+//! ## Startup order (as in [`run`])
+//!
+//! 1. [`process::harden`]: ignore signals, set umask, make the process non-dumpable.
+//! 2. If not euid 0, [`process::elevate::elevate`] (sudo/pkexec; does not return on success).
+//! 3. [`process::identity::invoking_user`] resolves the real user.
+//! 4. If not yet running from a memfd, [`process::memfd::reexec`] (does not return on success).
+//! 5. If the parent is dpkg/apt, force `--no-apt`.
+//! 6. Create [`Ctx`] (work dir), init the verbose log, print notices.
+//! 7. Always: immutable-attribute sweep, `apt_hooks` audit, stop apt timers/unattended-upgrades/packagekit,
+//!    write `99-no-retries`.
+//! 8. Phase 1 network fix, then `ctx.reindex()` (always), phase 2 shell reset, phase 3 preflight (may abort).
+//!    Each of 1 to 3 runs only if `--from` is at or before it.
+//! 9. Phase 4 password prompts (if `--from` <= 4 and not `--no-passwords`).
+//! 10. [`runner::run_all`] over [`registry::all`] from phase `max(from, 4)`, then [`runner::report`], then
+//!     [`watch::run`] if requested.
 use super::args::Options;
 use crate::{ctx::Ctx, engine::{phases, registry, runner, watch}, infra::{cmd, prompt, vlog}, process, steps};
 use std::process::exit;
 
-/// One full hardening session: startup order, then the parallel step graph, then the optional watch loop.
+/// Runs one full hardening session: startup order, then the parallel step graph, then the optional watch loop.
+///
+/// Exits the process with status 1 if the work directory cannot be created, preflight aborts, or password
+/// prompts are needed without a tty. Only returns after the report when `--watch` is off.
 pub fn run(mut o: Options) {
     process::harden();
     if unsafe { libc::geteuid() } != 0 { process::elevate::elevate(&o.raw); }
