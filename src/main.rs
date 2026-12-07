@@ -42,7 +42,7 @@ fn reexec_from_memfd(args: &[String], user: &str) {
     let Ok(bin) = std::fs::read("/proc/self/exe") else { return };
     unsafe {
         let name = CString::new("mh").unwrap();
-        let fd = libc::memfd_create(name.as_ptr(), 0);
+        let fd = libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC);
         if fd < 0 { return; }
         let mut off = 0usize;
         while off < bin.len() {

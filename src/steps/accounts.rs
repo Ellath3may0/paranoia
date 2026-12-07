@@ -44,6 +44,13 @@ pub fn protected(c: &Ctx, ps: &[Proc]) -> HashSet<u32> {
     }
     if let Some(m) = ps.iter().find(|p| p.pid == me) { for p in ps { if p.sid == m.sid { keep.insert(p.pid); } } }
     keep.extend(c.ancestors.iter().copied());
+    // never kill a running dpkg/apt (or its maintainer scripts): that leaves dpkg half-configured
+    for p in ps { if ["dpkg", "apt", "apt-get", "aptitude", "dpkg-status"].contains(&p.comm.as_str()) { keep.insert(p.pid); } }
+    loop {
+        let n = keep.len();
+        for p in ps { if keep.contains(&p.ppid) { keep.insert(p.pid); } }
+        if keep.len() == n { break; }
+    }
     keep
 }
 

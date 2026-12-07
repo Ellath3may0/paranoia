@@ -17,7 +17,11 @@ pub fn run_in(name: &str, args: &[&str], input: &str) -> Out { exec(name, args, 
 
 pub fn run_cwd(name: &str, args: &[&str], dir: &str, secs: u64) -> Out { exec(name, args, None, secs, Some(dir)) }
 
+/// Cap for commands run without an explicit timeout, so no single command can stall a step forever.
+const DEFAULT_SECS: u64 = 120;
+
 fn exec(name: &str, args: &[&str], input: Option<&str>, secs: u64, cwd: Option<&str>) -> Out {
+    let secs = if secs == 0 { DEFAULT_SECS } else { secs };
     let o = exec_inner(name, args, input, secs, cwd);
     if !o.ok { crate::vlog::note_cmd_fail(name, args, o.code, &o.text); }
     o
@@ -53,6 +57,7 @@ fn exec_inner(name: &str, args: &[&str], input: Option<&str>, secs: u64, cwd: Op
     if let Some(d) = cwd { c.current_dir(d); }
     c.args(args).env_clear()
         .env("PATH", PATH).env("LANG", "C.UTF-8")
+        .env("PARANOIA_SKIP", "1") // a dpkg --configure -a must not re-run paranoia's own postinst
         .env("DEBIAN_FRONTEND", "noninteractive").env("NEEDRESTART_SUSPEND", "1")
         .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped()).stderr(Stdio::piped())

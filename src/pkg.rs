@@ -163,8 +163,9 @@ pub fn prepare_apt(c: &crate::ctx::Ctx) {
         act(&format!("waiting for {n} (pid {p}) to finish ({}s)", t.elapsed().as_secs()));
         std::thread::sleep(Duration::from_secs(2));
     }
-    if std::fs::read_dir("/var/lib/dpkg/updates").map_or(false, |d| d.flatten().next().is_some()) {
-        c.warn("APT: interrupted dpkg state found, running dpkg --configure -a");
+    let audit = cmd::run_t("dpkg", &["--audit"], 60).text;
+    if !audit.trim().is_empty() || std::fs::read_dir("/var/lib/dpkg/updates").map_or(false, |d| d.flatten().next().is_some()) {
+        c.warn(format!("APT: interrupted dpkg state found, running dpkg --configure -a ({})", audit.lines().find(|l| !l.trim().is_empty()).unwrap_or("pending updates").trim()));
         act("dpkg --configure -a");
         let o = cmd::run_t("dpkg", &["--configure", "-a"], 600);
         c.log(&o.text);

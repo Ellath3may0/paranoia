@@ -98,7 +98,7 @@ pub fn schedulers(c: &Ctx) -> Result<(), String> {
     let mut names = std::collections::BTreeSet::new();
     for o in [cmd::run("systemctl", &["list-unit-files", "--type=timer", "--no-legend", "--plain", "--no-pager"]),
               cmd::run("systemctl", &["list-units", "--all", "--type=timer", "--no-legend", "--plain", "--no-pager"])] {
-        for l in o.text.lines() { if let Some(n) = l.split_whitespace().next() { if n.ends_with(".timer") { names.insert(n.to_string()); } } }
+        for l in o.text.lines() { if let Some(n) = l.split_whitespace().next() { if n.ends_with(".timer") && !n.contains("@.") { names.insert(n.to_string()); } } }
     }
     for n in names.iter().filter(|n| !cf::KEEP_TIMERS.contains(&n.as_str())) {
         cmd::run("systemctl", &["stop", n]); cmd::run("systemctl", &["disable", n]); cmd::run("systemctl", &["mask", n]);
