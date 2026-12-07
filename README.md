@@ -108,8 +108,8 @@ flowchart LR
   K --> L[lpe]
   I --> F[fish] --> RS[root_shell] --> SN[snap]
   I --> B[bootloader]
-  B --> SC[schedulers]
-  SN --> SC --> U[upgrade] --> P[purge] --> FW[firewall]
+  B --> U[upgrade]
+  SN --> SC[schedulers] --> U --> P[purge] --> FW[firewall]
   R --> FW
   S --> FW
   L --> FW
@@ -127,7 +127,7 @@ flowchart LR
   PE --> D
 ```
 
-`strict` (with `--strict`) runs after `purge`, before `firewall`. Steps that use apt share one lock.
+`strict` (with `--strict`) runs after `purge`, before `firewall`. Each `apt-get` call takes a shared lock, so `bootloader` (mostly grub and initramfs work) overlaps with the `fish`, `snap`, `schedulers` chain, and `upgrade` waits for both.
 
 ## Configuration
 

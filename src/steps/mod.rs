@@ -6,7 +6,8 @@ fn s(name: &'static str, after: &'static [&'static str], apt: bool, run: fn(&cra
     Step { name, after, apt, run }
 }
 
-/// Order mirrors megascript's groups. Apt steps share one lock; the firewall waits for all of them
+/// Order mirrors megascript's groups. Apt calls share one lock (taken per call in pkg.rs, so `bootloader`
+/// overlaps with the fish/snap/schedulers chain; `upgrade` waits for both because kernel installs rebuild initramfs/grub); the firewall waits for all of them
 /// (it flushes rules mid-run); permissions/audits run after the network re-check.
 pub fn all(want_strict: bool) -> Vec<Step> {
     let mut v = vec![
@@ -19,9 +20,9 @@ pub fn all(want_strict: bool) -> Vec<Step> {
         s("fish", &["integrity"], true, accounts::install_fish),
         s("root_shell", &["fish"], false, accounts::root_shell),
         s("snap", &["root_shell"], true, apt::remove_snap),
-        s("bootloader", &["integrity"], true, sched::bootloader),
-        s("schedulers", &["bootloader", "snap"], true, sched::schedulers),
-        s("upgrade", &["schedulers"], true, apt::upgrade),
+        s("bootloader", &["integrity"], false, sched::bootloader),
+        s("schedulers", &["snap"], true, sched::schedulers),
+        s("upgrade", &["schedulers", "bootloader"], true, apt::upgrade),
         s("purge", &["upgrade"], true, apt::purge),
         s("firewall", &["purge", "remote_tools", "sysctl", "lpe", "passwords"], true, firewall::run),
         s("network_recheck", &["firewall"], false, network::run),

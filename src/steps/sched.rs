@@ -22,6 +22,7 @@ pub fn bootloader(c: &Ctx) -> Result<(), String> {
         if c.no_pkg { c.report_only(&format!("bootloader/kernel files failed verification, would reinstall: {} (changed: {})", pk.join(" "), first5(&bad))); }
         else {
             c.warn("bootloader/kernel files failed verification, reinstalling");
+            pkg::prepare_apt(c);
             let mut a = vec!["--reinstall", "install"]; a.extend(pk.iter().map(|s| s.as_str()));
             c.log(&pkg::apt(&a, 0).text);
             reinstalled = true;
