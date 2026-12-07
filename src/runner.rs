@@ -1,5 +1,5 @@
 //! Dependency-aware parallel step runner with phases, live progress bars and a final report.
-use crate::{ctx::Ctx, phases, ui};
+use crate::{ctx::Ctx, phases, ui, vlog};
 use std::{collections::HashSet, sync::{Condvar, Mutex}, time::{Duration, Instant}};
 
 pub struct Step {
@@ -70,13 +70,32 @@ pub fn run_all(ctx: &Ctx, steps: &[Step], from: usize) {
                 });
                 let t = Instant::now();
                 shared.lock().unwrap().running.push((st.name, t));
-                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (st.run)(ctx))).unwrap_or_else(|_| Err("panicked".into()));
+                vlog::begin(st.name);
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (st.run)(ctx))).unwrap_or_else(|_| Err(format!("panicked: {}", vlog::take_panic())));
+                let sl = vlog::end();
                 let secs = t.elapsed().as_secs_f64();
-                match &r {
-                    Ok(()) => ui::line(&format!("[ ok ] {d} ({}s)", secs as u64)),
-                    Err(m) => { ui::line(&format!("[FAIL] {d}: {m}")); ctx.warn(format!("step {} failed: {m}", st.name)); }
+                let first = |m: &str| m.lines().next().unwrap_or("").to_string();
+                let (tag, head) = match &r {
+                    Err(m) => ("FAIL", format!("{d}: {}{}", first(m), if vlog::verbose() { "" } else { "  (details: verbose.log, or rerun with --verbose)" })),
+                    Ok(()) if !sl.warns.is_empty() => ("WARN", format!("{d} ({}s): {} warning(s), listed in the final report", secs as u64, sl.warns.len())),
+                    Ok(()) => (" ok ", format!("{d} ({}s)", secs as u64)),
+                };
+                let mut out = format!("[{tag}] {head}");
+                if vlog::verbose() {
+                    for w in &sl.warns { out.push_str(&format!("\n    ! {w}")); }
+                    if let Err(m) = &r {
+                        if m.lines().count() > 1 { out.push_str(&format!("\n{}", vlog::indent("    | ", m, 12))); }
+                        for f in sl.fails.iter().rev().take(3).collect::<Vec<_>>().into_iter().rev() { out.push_str(&format!("\n{}", vlog::indent("    > ", f, 12))); }
+                    }
                 }
-                RESULTS.lock().unwrap().push((st.name, r.err()));
+                ui::line(&out);
+                // always to verbose.log, in full
+                let mut full = format!("step {}: {tag}{}", st.name, r.as_ref().err().map(|m| format!(" ({m})")).unwrap_or_default());
+                for w in &sl.warns { full.push_str(&format!("\n  warn: {w}")); }
+                for f in &sl.fails { full.push_str(&format!("\n  failed cmd: {}", f.replace('\n', "\n    "))); }
+                vlog::write("step", &full);
+                if let Err(m) = &r { ctx.warnings.lock().unwrap().push(format!("step {} failed: {}", st.name, first(m))); }
+                RESULTS.lock().unwrap().push((st.name, r.err().map(|m| first(&m))));
                 let mut g = shared.lock().unwrap();
                 g.running.retain(|x| x.0 != st.name);
                 g.done.insert(st.name);
@@ -150,7 +169,7 @@ pub fn report(ctx: &Ctx) {
     if let Ok(t) = std::fs::read_to_string(ctx.work.join("skipped_security_upgrades")) {
         if !t.trim().is_empty() { out.push_str(&format!("Security updates NOT applied (not on the threat list), apply manually if needed:\n{}\n", t.split_whitespace().collect::<Vec<_>>().join(" "))); }
     }
-    out.push_str(&format!("Logs: {0}/main.log, report: {0}/final_report.txt (tmpfs, gone on reboot)\n", ctx.work.display()));
+    out.push_str(&format!("Logs: {0}/main.log, {0}/verbose.log (per-step detail), report: {0}/final_report.txt (tmpfs, gone on reboot)\n", ctx.work.display()));
     print!("{out}");
     let _ = std::fs::write(ctx.work.join("final_report.txt"), &out); // in case the terminal is gone by now
 }

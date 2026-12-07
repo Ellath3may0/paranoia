@@ -1,8 +1,8 @@
-mod cmd; mod config; mod ctx; mod fresh; mod phases; mod pkg; mod preflight; mod prompt; mod runner; mod steps; mod ui; mod util; mod watch;
+mod cmd; mod config; mod ctx; mod fresh; mod phases; mod pkg; mod preflight; mod prompt; mod runner; mod steps; mod ui; mod util; mod vlog; mod watch;
 
 use std::{env, ffi::CString, os::unix::{fs::PermissionsExt, process::CommandExt}, process::exit};
 
-fn usage() { println!("Usage: paranoia [--no-apt|--report-only] [--no-passwords] [--from=PHASE] [--list-phases] [--strict] [--baseline-sha256=HEX] [--passwords-fd=N] [--watch[=SECS]]\n  --no-apt        make no package changes, log what would be done\n  --no-passwords  skip the password prompts\n  --passwords-fd=N  read user password then root password (one per line) from fd N, no prompts\n  --baseline-sha256=HEX  require the stored baseline to match this offline-recorded fingerprint\n  --from=PHASE    resume at a phase (number or name), earlier phases are skipped\n  --list-phases   show the phases and exit\n  --strict        verify critical packages against freshly downloaded signed .debs\n  --watch[=SECS]  after the run, re-check every SECS (default 60) and print new findings"); }
+fn usage() { println!("Usage: paranoia [--no-apt|--report-only] [--no-passwords] [--verbose] [--from=PHASE] [--list-phases] [--strict] [--baseline-sha256=HEX] [--passwords-fd=N] [--watch[=SECS]]\n  --no-apt        make no package changes, log what would be done\n  --no-passwords  skip the password prompts\n  --passwords-fd=N  read user password then root password (one per line) from fd N, no prompts\n  --baseline-sha256=HEX  require the stored baseline to match this offline-recorded fingerprint\n  --verbose, -v   show per-step warnings and failed-command output in the terminal (always saved to verbose.log)\n  --from=PHASE    resume at a phase (number or name), earlier phases are skipped\n  --list-phases   show the phases and exit\n  --strict        verify critical packages against freshly downloaded signed .debs\n  --watch[=SECS]  after the run, re-check every SECS (default 60) and print new findings"); }
 
 /// Invoking user from SUDO_USER, else the kernel loginuid (not env-spoofable).
 fn invoking_user() -> String {
@@ -75,7 +75,7 @@ fn main() {
         if a == "--from" { if let Some(v) = it.next() { args.push(format!("--from={v}")); continue; } }
         args.push(a);
     }
-    let (mut from, mut demo) = (1usize, false);
+    let (mut from, mut demo, mut verbose) = (1usize, false, false);
     let (mut no_pkg, mut no_pw, mut strict, mut watch, mut pwfd) = (false, false, false, 0u64, -1i32);
     let mut pin: Option<String> = None;
     for a in &args {
@@ -85,6 +85,7 @@ fn main() {
             "--strict" => strict = true,
             "--list-phases" => { phases::print_list(); return; }
             "--demo-ui" => demo = true,
+            "--verbose" | "-v" => verbose = true,
             w if w.starts_with("--from=") => match phases::parse(&w[7..]) {
                 Some(n) => from = n,
                 None => { eprintln!("Unknown phase '{}'. Try --list-phases.", &w[7..]); exit(1); }
@@ -97,7 +98,7 @@ fn main() {
             o => { eprintln!("Unknown option: {o}"); exit(1); }
         }
     }
-    if demo { demo_ui(from); return; }
+    if demo { demo_ui(from, verbose); return; }
     harden_process();
     if unsafe { libc::geteuid() } != 0 { elevate(&args); }
     let user = invoking_user();
@@ -107,6 +108,7 @@ fn main() {
         Ok(c) => c,
         Err(e) => { eprintln!("cannot create work dir: {e}"); exit(1); }
     };
+    vlog::init(&ctx.work.join("verbose.log"), verbose);
     if no_pkg { println!("NOTICE: --no-apt: NO package changes will be made. Repairs needing apt are only logged (REPORT-ONLY lines in the final report)."); }
     else { println!("NOTICE: apt-get runs in several steps (reinstalls, snap removal, targeted security upgrade). Steps may pause for the dpkg lock. Do not interrupt."); }
     println!("If this terminal drops the run continues (SIGHUP ignored). Reattach with: tail -f {}/main.log\n", ctx.work.display());
@@ -143,10 +145,18 @@ fn main() {
     if watch > 0 { watch::run(&ctx, watch); }
 }
 
-/// Dev aid: run the real step graph with fake 1.5 s steps to preview the progress display. Changes nothing.
-fn demo_ui(from: usize) {
-    fn fake(_: &ctx::Ctx) -> Result<(), String> { std::thread::sleep(std::time::Duration::from_millis(1500)); Ok(()) }
+/// Dev aid: run the real step graph with fake 1.5 s steps (some warn, fail or panic) to preview the display. Changes nothing.
+fn demo_ui(from: usize, verbose: bool) {
+    type F = fn(&ctx::Ctx) -> Result<(), String>;
+    fn nap() { std::thread::sleep(std::time::Duration::from_millis(1500)); }
+    fn ok(_: &ctx::Ctx) -> Result<(), String> { nap(); Ok(()) }
+    fn warn(c: &ctx::Ctx) -> Result<(), String> { nap(); c.warn("DEMO: something looked off"); Ok(()) }
+    fn fail(_: &ctx::Ctx) -> Result<(), String> { nap(); cmd::run("ls", &["/nonexistent-demo-path"]); Err("simulated failure: ls exited nonzero".into()) }
+    fn boom(_: &ctx::Ctx) -> Result<(), String> { nap(); panic!("demo panic"); }
     let ctx = match ctx::Ctx::new(true, None, "demo".into()) { Ok(c) => c, Err(e) => { eprintln!("demo needs root for /run: {e}"); return; } };
-    let v: Vec<runner::Step> = steps::all(true).into_iter().map(|mut s| { s.run = fake; s }).collect();
+    vlog::init(&ctx.work.join("verbose.log"), verbose);
+    let fns: [F; 5] = [ok, warn, ok, fail, boom];
+    let v: Vec<runner::Step> = steps::all(true).into_iter().enumerate().map(|(i, mut s)| { s.run = fns[i % 5]; s }).collect();
     runner::run_all(&ctx, &v, from.max(4));
+    runner::report(&ctx);
 }

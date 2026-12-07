@@ -17,6 +17,12 @@ pub fn run_in(name: &str, args: &[&str], input: &str) -> Out { exec(name, args, 
 pub fn run_cwd(name: &str, args: &[&str], dir: &str, secs: u64) -> Out { exec(name, args, None, secs, Some(dir)) }
 
 fn exec(name: &str, args: &[&str], input: Option<&str>, secs: u64, cwd: Option<&str>) -> Out {
+    let o = exec_inner(name, args, input, secs, cwd);
+    if !o.ok { crate::vlog::note_cmd_fail(name, args, o.code, &o.text); }
+    o
+}
+
+fn exec_inner(name: &str, args: &[&str], input: Option<&str>, secs: u64, cwd: Option<&str>) -> Out {
     let Some(bin) = find(name) else {
         return Out { ok: false, code: 127, text: format!("{name}: not found") };
     };

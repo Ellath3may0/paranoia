@@ -35,6 +35,7 @@ impl Ctx {
     pub fn warn(&self, m: impl Into<String>) {
         let m = m.into();
         self.log(&format!("WARN {m}"));
+        crate::vlog::note_warn(&m);
         if let Ok(mut w) = self.warnings.lock() { w.push(m); }
     }
     /// Preflight finding: kept separately (gates the password prompt) and also shown in the final report.

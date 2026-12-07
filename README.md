@@ -42,7 +42,7 @@ No OS runs a downloaded file by itself, and a bare download has no exec bit. The
 ## Usage
 
 ```bash
-sudo ./paranoia [--no-apt|--report-only] [--no-passwords] [--passwords-fd=N] [--from=PHASE] [--strict] [--watch[=SECS]]
+sudo ./paranoia [--no-apt|--report-only] [--no-passwords] [--passwords-fd=N] [--verbose] [--from=PHASE] [--strict] [--watch[=SECS]]
 ```
 
 | Flag | Effect |
@@ -50,6 +50,7 @@ sudo ./paranoia [--no-apt|--report-only] [--no-passwords] [--passwords-fd=N] [--
 | `--no-apt`, `--report-only` | Make no package changes. Repairs that need apt are logged as `REPORT-ONLY`. |
 | `--no-passwords` | Skip the password prompts. |
 | `--passwords-fd=N` | Read the user password, then the root password (one per line) from fd `N`. |
+| `-v`, `--verbose` | Print per-step warnings, error details and the output of failed commands in the terminal. Always saved to `verbose.log` either way. |
 | `--from=PHASE` | Resume at a phase (`--from=6` or `--from=packages`), skipping earlier ones. `--from PHASE` also works. |
 | `--list-phases` | Print the phases and exit. |
 | `--demo-ui` | Preview the progress display with fake 1.5 s steps. Changes nothing, needs root for `/run`. |
@@ -60,7 +61,7 @@ sudo ./paranoia [--no-apt|--report-only] [--no-passwords] [--passwords-fd=N] [--
 
 Password prompts read from `/dev/tty`. With no tty, use `--passwords-fd` or `--no-passwords`.
 
-Logs and the final report are written to a tmpfs work directory (`main.log`, `final_report.txt`) and disappear on reboot. If your terminal drops, the run continues; reattach with `tail -f <workdir>/main.log`.
+Logs and the final report are written to a tmpfs work directory (`main.log`, `verbose.log`, `final_report.txt`) and disappear on reboot. If your terminal drops, the run continues; reattach with `tail -f <workdir>/main.log`.
 
 ## What it does
 
@@ -84,7 +85,9 @@ Whatever the start phase, a cheap preamble always runs: clear immutable attribut
 
 ### Display
 
-On a terminal, the run shows a live block under the log: the current phase with its own bar, one bar per running task, and an overall bar with ETA. Finished tasks scroll above it as `[ ok ]` or `[FAIL]` lines, and each phase announces when it completes. Task bars are time estimates (marked `~`), rescaled by how fast finished steps actually ran and capped at 95% until the task ends, because the steps themselves do not report progress. When stdout is not a terminal (a pipe or log file), it prints plain lines and a status line every 15 seconds instead.
+On a terminal, the run shows a live block under the log: the current phase with its own bar, one bar per running task, and an overall bar with ETA. Finished tasks scroll above it as `[ ok ]` or `[FAIL]` lines, and each phase announces when it completes. Task bars are time estimates (marked `~`), rescaled by how fast finished steps actually ran and capped at 95% until the task ends, because the steps themselves do not report progress. Each finished task gets a status: `[ ok ]`, `[WARN]` (finished, but raised warnings) or `[FAIL]` (returned an error or panicked, with the reason). A `[FAIL]` line shows the short reason; with `--verbose` it also shows the step's warnings and the last failed commands with their output. Everything is written in full to `verbose.log` in the work dir whether or not `--verbose` is set: per-step warnings, every failed command with its output (expected probe failures included), and panic messages with their location.
+
+When stdout is not a terminal (a pipe or log file), it prints plain lines and a status line every 15 seconds instead.
 
 Startup order:
 
@@ -155,6 +158,7 @@ paranoia/
     runner.rs      parallel scheduler, progress line, final report
     phases.rs      phase table and step-to-phase map (--from)
     ui.rs          live progress block and plain-line fallback
+    vlog.rs        verbose.log, per-step warning and failure capture, panic hook
     prompt.rs      hidden tty password prompts
     preflight.rs   keylogger and rootkit checks
     util.rs        fs helpers (chattr, xdev walk, statoverride lock)
