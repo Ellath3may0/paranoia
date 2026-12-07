@@ -95,7 +95,7 @@ pub fn run(c: &Ctx) -> Result<(), String> {
     cmd::run("systemctl", &["disable", "--now", "systemd-resolved"]);
     cmd::run("systemctl", &["mask", "systemd-resolved"]);
     util::chattr("/etc/resolv.conf", false);
-    let _ = fs::remove_file("/etc/resolv.conf");
+    // no remove_file first: write_file renames over the target (a symlink included), so there is never a moment without a resolver
     let _ = util::write_file("/etc/resolv.conf", &format!("nameserver {dns}\noptions timeout:2 attempts:2\n"), 0o644);
     util::chattr("/etc/resolv.conf", true);
     let ns = util::read("/etc/nsswitch.conf");
