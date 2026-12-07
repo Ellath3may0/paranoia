@@ -1,14 +1,64 @@
 //! "Is the expensive work needed?" Verdicts rest on content hashes and a baseline taken right after our own
 //! last rebuild. File mtimes are never trusted: obvious time-stomping signs force the slow path (and a warning).
+//!
+//! # Model
+//!
+//! Rebuilding grub and the initramfs is slow, but skipping it blindly would let a tampered initrd or
+//! `grub.cfg` survive. So [`boot_rebuild`] only rebuilds when a check says it is needed:
+//!
+//! - **initramfs** ([`boot_rebuild`] calls the private `initramfs`): rebuild if there is no initrd, no
+//!   baseline, the sha256 over [`crate::config::INITRAMFS_INPUTS`] differs from the stored
+//!   `initrd-inputs`, an initrd's sha256 differs from its stored `initrd:<path>` entry (that also warns:
+//!   package triggers or tampering), or an initrd shows [`stomp_signs`]. Before overwriting, the current
+//!   initrd is unpacked and compared with the system files it was built from (`inspect_initrd`). After a
+//!   successful `update-initramfs -u -k all` the new hashes are stored and the baseline saved. On failure
+//!   the baseline is left alone.
+//! - **grub** (private `grub`): a fresh `grub-mkconfig` is generated into the work directory and its
+//!   sha256 compared with `/boot/grub/grub.cfg`. Equal and no stomp signs means skip. Otherwise the fresh
+//!   file is installed atomically (or `update-grub` is run as the fallback).
+//! - Mtimes are never used as evidence of *no* change. They are only used by [`stomp_signs`] as evidence of
+//!   forgery, and then only to force the slow path.
+//!
+//! # Baseline ([`State`])
+//!
+//! A tab-separated `key<TAB>sha256` file (`initrd-inputs`, `initrd:<path>`). It is stored as
+//! [`crate::config::BASELINE_COPIES`], five copies in different places, written with mode 0600 and the
+//! immutable bit (best effort). On load:
+//!
+//! - Each existing copy is hashed. Missing copies produce a warning.
+//! - If `--baseline-sha256` was given ([`crate::ctx::Ctx::baseline_pin`]), only a copy whose hash equals the
+//!   pin is accepted. No match means no baseline (a full rebuild) and a "tampered or replaced" warning.
+//! - Otherwise the most common hash wins if it has a strict majority of the copies that exist (or if all
+//!   existing copies agree). Disagreement warns "possible tampering"; a tie or no majority discards the
+//!   baseline. With a single copy a warning says it cannot be cross-checked.
+//! - Any failure to establish trust leads to an empty baseline, which is the safe direction: more
+//!   rebuilding, never less.
+//!
+//! [`State::save`] prints the sha256 fingerprint of what it wrote; the operator should record it off the
+//! machine and pass it next time as `--baseline-sha256`.
+//!
+//! # Limits of trust
+//!
+//! The baseline is **trust on first use**: the first run records whatever the initrd and inputs are, so an
+//! attacker present before that run is baked in. That is why [`audit_boot_inputs`] reviews unpackaged
+//! hook and grub script files first. Without a pin, an attacker who can rewrite a majority of the copies
+//! (all are root-writable, and the immutable bit can be cleared by root) can forge the baseline; only the
+//! offline pin defeats that. Stomp signs catch forged timestamps on files we generated; they cannot prove
+//! a file is clean.
 use crate::{infra::cmd, config as cf, ctx::Ctx, system::pkg, steps::persist, infra::util};
 use std::{collections::BTreeMap, fs, os::unix::fs::MetadataExt, time::{SystemTime, UNIX_EPOCH}};
 
-/// key<TAB>hash baseline written after a successful rebuild, kept in several places. On load the copies are
+/// `key<TAB>hash` baseline written after a successful rebuild, kept in several places. On load the copies are
 /// cross-checked (and matched to --baseline-sha256 if given); disagreement means no baseline, so we rebuild.
 pub struct State(BTreeMap<String, String>);
 impl State {
+    /// Parse tab-separated `key`/`value` lines; lines without a tab are ignored.
     fn parse(t: &str) -> BTreeMap<String, String> { t.lines().filter_map(|l| l.split_once('\t').map(|(k, v)| (k.to_string(), v.to_string()))).collect() }
 
+    /// Load the baseline from [`cf::BASELINE_COPIES`], applying the pin or majority-vote rules in the module docs.
+    ///
+    /// Returns an empty state when no copy exists, the pin matches none, or there is no majority. Emits
+    /// `BASELINE:` warnings through [`Ctx::warn`] for missing, disagreeing or lone copies.
     pub fn load(c: &Ctx) -> Self {
         let found: Vec<(&str, String, String)> = cf::BASELINE_COPIES.iter()
             .filter_map(|p| { let t = fs::read_to_string(p).ok()?; Some((*p, pkg::sha256_bytes(t.as_bytes()), t)) }).collect();
@@ -30,10 +80,16 @@ impl State {
         if found.len() == 1 && c.baseline_pin.is_none() { c.warn("BASELINE: only one copy exists, it cannot be cross-checked"); }
         match chosen { Some(f) => Self(Self::parse(&f.2)), None => Self(BTreeMap::new()) }
     }
+    /// Stored hash for `k` (`initrd-inputs` or `initrd:<path>`), if any.
     pub fn get(&self, k: &str) -> Option<&String> { self.0.get(k) }
+    /// Set or replace the hash for `k` in memory only; call [`State::save`] to persist.
     pub fn set(&mut self, k: String, v: String) { self.0.insert(k, v); }
 
     /// Write every copy (immutable bit set, best effort) and report the fingerprint for offline recording.
+    ///
+    /// Creates missing parent directories (mode 0700) and writes each file with mode 0600. Failed copies are
+    /// only counted in the warning (`wrote N/M`), never an error. The fingerprint is emitted as a warning so
+    /// it lands in the final report.
     pub fn save(&self, c: &Ctx) {
         let t: String = self.0.iter().map(|(k, v)| format!("{k}\t{v}\n")).collect();
         let mut ok = 0;
@@ -46,9 +102,14 @@ impl State {
     }
 }
 
+/// sha256 of a file's content, or `None` if unreadable (see [`pkg::sha256_file`]).
 fn hash_file(p: &str) -> Option<String> { pkg::sha256_file(p) }
 
 /// One hash over (relative path, content hash) of every file under the given paths.
+///
+/// Directories are walked (symlinks are not followed as directories); a plain path is hashed as one file.
+/// Lines are `<path>=<sha256>` (`-` if unreadable), sorted, so the result is independent of walk order.
+/// Missing paths are skipped. Paths are the full path, not relative. File metadata is not part of the hash.
 fn hash_tree(paths: &[&str]) -> String {
     let mut lines = vec![];
     for p in paths {
@@ -65,6 +126,11 @@ fn hash_tree(paths: &[&str]) -> String {
 
 /// Signs that timestamps were forged. For files WE generate (initrd, grub.cfg), where mtime should be
 /// close to ctime and birth time. ctime cannot be set from userland, so a gap exposes utimensat/touch -d.
+///
+/// Returns one message per sign: mtime or ctime more than 60 s in the future, mtime with zero nanoseconds,
+/// ctime more than 120 s after mtime, or mtime more than 120 s before the birth time. An empty list means
+/// no sign was found (not that the file is trustworthy), and also results when the file cannot be
+/// `lstat`ed. Do not use on files we do not generate: ordinary copies and package installs trip these.
 pub fn stomp_signs(path: &str) -> Vec<String> {
     let Ok(m) = fs::symlink_metadata(path) else { return vec![] };
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
@@ -78,12 +144,18 @@ pub fn stomp_signs(path: &str) -> Vec<String> {
     v
 }
 
+/// Regular files named `/boot/initrd.img-*` (the `initrd.img` symlinks are excluded).
 fn initrds() -> Vec<String> {
     util::files_in("/boot").into_iter()
         .filter(|p| p.file_name().map_or(false, |n| n.to_string_lossy().starts_with("initrd.img-")) && fs::symlink_metadata(p).map_or(false, |m| m.is_file()))
         .map(|p| p.display().to_string()).collect()
 }
 
+/// Rebuild all initramfs images only if the baseline says it is needed, then refresh the baseline.
+///
+/// Runs `update-initramfs -u -k all` (900 s cap) and, before that, [`inspect_initrd`] on the initrd of the
+/// running kernel. Reads and rewrites the baseline via [`State`]. Safe to run concurrently with `grub`: they
+/// touch different files, but both may call [`Ctx::warn`].
 fn initramfs(c: &Ctx) {
     let mut st = State::load(c);
     let imgs = initrds();
@@ -119,6 +191,9 @@ fn initramfs(c: &Ctx) {
 }
 
 /// Generate a fresh grub.cfg to a temp file and compare content. Differs (or timestamps forged) means regenerate.
+///
+/// Writes `grub.cfg.new` in the work directory (removed afterwards). Without `grub-mkconfig` it just runs
+/// `update-grub`. Does not use or update the baseline: the fresh generation is the reference.
 fn grub(c: &Ctx) {
     let cfg = "/boot/grub/grub.cfg";
     if cmd::find("grub-mkconfig").is_none() { c.log(&cmd::run_t("update-grub", &[], 300).text); return; }
@@ -138,6 +213,9 @@ fn grub(c: &Ctx) {
 }
 
 /// Copy `src` next to `dst` and rename over it (atomic), read-only like grub-mkconfig leaves it.
+///
+/// Clears the immutable bit on `dst` and its directory first (see `util::unlock`). Returns `false` and
+/// removes the temporary `<dst>.new` if any step fails; `dst` is then unchanged.
 fn install_grub_cfg(src: &str, dst: &str) -> bool {
     use std::os::unix::fs::PermissionsExt;
     util::unlock(dst);
@@ -150,9 +228,18 @@ fn install_grub_cfg(src: &str, dst: &str) -> bool {
 
 /// Unpackaged files in initramfs hook and grub script dirs run as root during every rebuild. The baseline
 /// is trust-on-first-use, so these get reviewed before the first rebuild.
+///
+/// Delegates to [`crate::steps::persist::unpackaged`] for each of [`cf::BOOT_INPUT_DIRS`]; findings are
+/// reported through the context.
 pub fn audit_boot_inputs(c: &Ctx) { for d in cf::BOOT_INPUT_DIRS { persist::unpackaged(c, d, "boot-input", &[]); } }
 
 /// Unpack an existing initrd and compare its files with the system files they should have been copied from.
+///
+/// Uses `unmkinitramfs` into `initrd_x` in the work directory (removed afterwards); silently returns if the
+/// tool is absent, and warns if unpacking fails. Checks init and scripts, binaries and libraries only;
+/// `early`/`early2` (microcode), conf, etc, var, run, kernel modules and `ORDER` files are skipped.
+/// A file counts as bad if no matching candidate has the same sha256, or if a binary has no system
+/// counterpart. Differences can be innocent (an initrd built from older files). Warns with up to 12 names.
 fn inspect_initrd(c: &Ctx, img: &str) {
     if cmd::find("unmkinitramfs").is_none() { return; }
     let dir = c.work.join("initrd_x");
@@ -185,6 +272,10 @@ fn inspect_initrd(c: &Ctx, img: &str) {
     }
 }
 
+/// Entry point: audit boot inputs, then rebuild grub.cfg and the initramfs only if needed.
+///
+/// The two rebuilds run concurrently (grub on a helper thread, initramfs on the caller's thread); the
+/// helper's live-display log is merged back afterwards. See the module docs for the decision rules.
 pub fn boot_rebuild(c: &Ctx) {
     audit_boot_inputs(c);
     // grub.cfg and the initramfs are independent, so do them at the same time
@@ -200,6 +291,9 @@ pub fn boot_rebuild(c: &Ctx) {
 /// After a kernel upgrade dpkg built a new initrd from the (already audited) system files. Record initrds that
 /// have no baseline yet so the next run does not rebuild everything. Skipped if there is no baseline to extend
 /// or the new image has time-stomp signs.
+///
+/// Only adds entries; existing hashes and `initrd-inputs` are never changed. Saves the baseline (all copies)
+/// only if something was added.
 pub fn adopt_new_initrds(c: &Ctx) {
     let mut st = State::load(c);
     if st.get("initrd-inputs").is_none() { return; }
