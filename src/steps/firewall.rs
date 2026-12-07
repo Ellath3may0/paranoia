@@ -1,8 +1,22 @@
-//! Port of step_build_nftables_firewall and step_disable_remote_access_tools.
-use crate::{cmd, config as cf, ctx::Ctx, pkg, util};
+//! Port of `step_build_nftables_firewall` and `step_disable_remote_access_tools`.
+//!
+//! Registry steps provided: `remote_tools` ([`remote_tools`], after `kill_sessions`, no apt flag) and
+//! `firewall` ([`run`], apt flag; waits for `purge`, `remote_tools`, `sysctl`, `lpe` and `passwords`).
+//! Only [`run`] can need apt, and only to install `nftables` when `nft` is missing (reported instead under
+//! `--no-apt`, in which case no firewall is applied).
+//!
+//! Touches: `systemctl` (disable/mask the other firewall units, unmask and enable `nftables`), `iptables*`,
+//! `ip6tables*`, `ebtables` and `arptables` (policies reset to ACCEPT and tables flushed), `nft`,
+//! `/etc/nftables.conf` (rewritten, mode 0600), and chmod 000 on remote-access binaries
+//! ([`crate::infra::util::lock_binary`]). Addresses and ports come from [`crate::config`].
+use crate::{infra::cmd, config as cf, ctx::Ctx, system::pkg, infra::util};
 
+/// Formats ports as the comma-separated list used inside an nft set.
 fn ports(p: &[u16]) -> String { p.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(", ") }
 
+/// Builds the complete `/etc/nftables.conf`: default-drop input (established/related, loopback, ICMP and new
+/// TCP connections to [`cf::ALLOWED_TCP`] are accepted; invalid packets dropped), default-drop forward and
+/// accept-all output. Output is not filtered, so this does not stop exfiltration.
 fn conf() -> String {
     format!("#!/usr/sbin/nft -f
 flush ruleset
@@ -26,6 +40,17 @@ table inet filter {{
 ", ports(cf::ALLOWED_TCP))
 }
 
+/// Step `firewall`: replaces every existing firewall with the single ruleset from `conf()`.
+///
+/// Installs nftables if needed, masks competing managers (ufw, firewalld, iptables, netfilter-persistent, ...)
+/// so they cannot overwrite the rules at boot, flushes legacy iptables/ebtables/arptables state, clears
+/// immutable bits on the files it will write (an attacker may have set `chattr +i`), writes the config,
+/// validates it with `nft -c` and only then applies it, and enables the service for the next boot.
+/// It runs late because it flushes rules mid-run, which would otherwise break apt in other steps.
+///
+/// # Errors
+/// `Err` if nftables cannot be installed, the config fails validation, or `nft -f` fails. Failure to enable the
+/// service only warns.
 pub fn run(c: &Ctx) -> Result<(), String> {
     if cmd::find("nft").is_none() {
         if c.no_pkg { c.report_only("nft not installed, would run: apt-get install nftables"); return Ok(()); }
@@ -52,6 +77,9 @@ pub fn run(c: &Ctx) -> Result<(), String> {
     Ok(())
 }
 
+/// Step `remote_tools`: stops, disables and masks the remote-access units in [`cf::REMOTE_UNITS`] and
+/// makes the binaries in [`cf::REMOTE_BINS`] unexecutable (mode 000, with a dpkg-statoverride for packaged
+/// files so upgrades do not restore them). Always returns `Ok`.
 pub fn remote_tools(c: &Ctx) -> Result<(), String> {
     for u in cf::REMOTE_UNITS { util::kill_unit(u); }
     for b in cf::REMOTE_BINS { if let Some(p) = cmd::find(b) { util::lock_binary(c, &p); } }

@@ -1,14 +1,35 @@
-//! Keylogger/rootkit checks that run before any password is typed.
-use crate::{cmd, config as cf, ctx::Ctx, pkg, util};
+//! Keylogger/rootkit checks that run before any password is typed (startup phase 3).
+//!
+//! Not a registry step: [`run`] is called from [`crate::cli::session`] after the network fix (phase 1) and
+//! shell reset (phase 2), and [`quick`] is called by each `--watch` iteration. Needs apt only when
+//! reinstalling tampered authentication packages (skipped under `--no-apt`).
+//!
+//! ## Abort-prompt gate
+//! Checks record problems with [`Ctx::finding`], which collects them in `ctx.findings`. [`run`] prints
+//! them and, if any exist, asks `Enter passwords anyway? [y/N]`; answering no makes the session print
+//! "Aborted before password entry." and exit, so credentials are never typed on a compromised box. Findings
+//! come from: `/etc/ld.so.preload` content or `LD_PRELOAD` in a process, foreign ptrace tracers, known
+//! tty-sniffer processes, `pam_tty_audit`, tampered/unpackaged/missing PAM modules and auth packages,
+//! unowned kernel modules, modules hidden from `/proc/modules`, and PIDs hidden from `/proc`. Kernel taint
+//! flags and eBPF program counts only [`Ctx::warn`] and do not gate.
+//!
+//! Active responses: removes `/etc/ld.so.preload`, `SIGKILL`s tracers and sniffers, and sets
+//! `kernel.yama.ptrace_scope=2` and `legacy_tiocsti=0`. Commands used: `modinfo`, `bpftool`, apt reinstall.
+use crate::{infra::cmd, config as cf, ctx::Ctx, system::pkg, infra::util};
 use std::{collections::HashSet, fs, path::Path};
 
+/// Numeric entries of `/proc`, i.e. the PIDs visible to userspace.
 fn pids() -> Vec<u32> {
     fs::read_dir("/proc").into_iter().flatten().flatten()
         .filter_map(|e| e.file_name().to_string_lossy().parse().ok()).collect()
 }
+/// Executable path of `pid`, or an empty string if unreadable.
 fn exe(pid: u32) -> String { fs::read_link(format!("/proc/{pid}/exe")).map(|p| p.display().to_string()).unwrap_or_default() }
+/// Short process name (`/proc/<pid>/comm`) of `pid`, or empty.
 fn comm(pid: u32) -> String { util::read(&format!("/proc/{pid}/comm")).trim().to_string() }
 
+/// Removes `/etc/ld.so.preload` (reporting its content as a finding) and flags processes with `LD_PRELOAD`
+/// in their environment. Preloaded libraries can hook `read`/`getpass` to capture typed passwords.
 fn preload(c: &Ctx) {
     let t = util::read("/etc/ld.so.preload");
     if !t.trim().is_empty() { c.finding(format!("/etc/ld.so.preload existed (removed): {}", t.replace('\n', " "))); }
@@ -21,6 +42,8 @@ fn preload(c: &Ctx) {
     }
 }
 
+/// Finds processes traced by a process that is not one of our ancestors and `SIGKILL`s the tracer
+/// (a debugger attached to a shell or sshd can read keystrokes and secrets from memory).
 fn ptrace(c: &Ctx) {
     for p in pids() {
         let st = util::read(&format!("/proc/{p}/status"));
@@ -31,6 +54,8 @@ fn ptrace(c: &Ctx) {
     }
 }
 
+/// Kills running processes named in [`crate::config::TTY_SNIFFERS`] (never our own ancestors) and flags
+/// `pam_tty_audit` usage in `/etc/pam.d`, which records keystrokes of logins.
 fn sniffers(c: &Ctx) {
     for p in pids() {
         if c.is_ancestor(p) || !cf::TTY_SNIFFERS.contains(&comm(p).as_str()) { continue; }
@@ -44,8 +69,12 @@ fn sniffers(c: &Ctx) {
     }
 }
 
+/// The configured PAM module directories that exist on this system.
 fn pam_dirs() -> impl Iterator<Item = &'static str> { cf::PAM_DIRS.iter().copied().filter(|d| Path::new(d).is_dir()) }
 
+/// Verifies installed [`crate::config::AUTH_PACKAGES`] (reinstalling tampered ones unless `--no-apt`), then
+/// checks that every `.so` named in `/etc/pam.d` exists and is package-owned and that the PAM module
+/// directories hold no unpackaged files (a trojaned `pam_unix.so` or extra module steals passwords).
 fn pam_and_login(c: &Ctx) {
     let have: HashSet<String> = pkg::installed().into_iter().collect();
     let auth: Vec<String> = cf::AUTH_PACKAGES.iter().filter(|p| have.contains(**p)).map(|s| s.to_string()).collect();
@@ -85,6 +114,8 @@ fn pam_and_login(c: &Ctx) {
     } }
 }
 
+/// Flags loaded kernel modules whose file is not package-owned, modules present in `/sys/module` but hidden
+/// from `/proc/modules` (a typical LKM rootkit trick), and, informationally only, kernel taint flags.
 fn kernel_modules(c: &Ctx) {
     let listed: HashSet<String> = util::read("/proc/modules").lines().filter_map(|l| l.split_whitespace().next().map(String::from)).collect();
     for m in &listed {
@@ -102,6 +133,7 @@ fn kernel_modules(c: &Ctx) {
     if t & (1 | 1 << 12 | 1 << 13) != 0 { c.warn(format!("PREFLIGHT info: kernel taint flags = {t} (proprietary/out-of-tree/unsigned module loaded)")); }
 }
 
+/// Informational only: warns with the count of loaded eBPF programs when `bpftool` exists. Never gates.
 fn ebpf(c: &Ctx) {
     if cmd::find("bpftool").is_none() { return; }
     let n = cmd::run("bpftool", &["prog", "show"]).text.lines().filter(|l| l.chars().next().map_or(false, |x| x.is_ascii_digit())).count();
@@ -118,12 +150,16 @@ fn hidden_pids(c: &Ctx) {
     for p in cand { if alive(p) && !Path::new(&format!("/proc/{p}")).exists() { c.finding(format!("pid {p} exists (kill 0) but is hidden from /proc")); } }
 }
 
+/// Immediately sets `ptrace_scope=2` and disables `TIOCSTI` (keystroke injection into terminals) via `/proc/sys`.
 fn harden() {
     let _ = fs::write("/proc/sys/kernel/yama/ptrace_scope", "2");
     let _ = fs::write("/proc/sys/dev/tty/legacy_tiocsti", "0"); // kernel 6.2+
 }
 
 /// Runs every check, then lets the user abort before any password is typed.
+///
+/// Returns `true` to continue (no findings, or the user confirmed) and `false` to abort. The slow
+/// checks (modules, eBPF, hidden PIDs) run on scoped threads in parallel with the sequential ones.
 pub fn run(c: &Ctx) -> bool {
     println!("Pre-flight: keylogger/rootkit checks (before any password is typed)");
     std::thread::scope(|s| {
@@ -141,8 +177,8 @@ pub fn run(c: &Ctx) -> bool {
     println!("\n--- Pre-flight findings ---");
     for l in &f { println!("{l}"); }
     println!();
-    crate::prompt::confirm("Findings above. Enter passwords anyway? [y/N] ")
+    crate::infra::prompt::confirm("Findings above. Enter passwords anyway? [y/N] ")
 }
 
-/// Cheap subset for --watch: no prompts, no package work.
+/// Cheap subset for `--watch`: preload, ptrace, sniffers and hidden PIDs. No prompts, no package work.
 pub fn quick(c: &Ctx) { preload(c); ptrace(c); sniffers(c); hidden_pids(c); }

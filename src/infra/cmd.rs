@@ -1,20 +1,52 @@
 //! Safe command execution: absolute paths from root-owned dirs, cleared env, optional timeout.
-use crate::vlog;
+//!
+//! This is the only place that spawns external programs. Programs are looked up by bare name in a fixed list
+//! of system directories ([`find`]), never through the caller's `PATH`. The child gets a cleared environment
+//! with a fixed `PATH`, `LANG`, `DEBIAN_FRONTEND=noninteractive` and `PARANOIA_SKIP=1`, no stdin (unless input
+//! is given) and its own process group. Every command has a timeout (120 s when the caller passes 0); on
+//! expiry the whole process group is sent SIGKILL. Output (stdout then stderr) is captured into one string.
+//!
+//! Failures never panic or return `Result`: they are reported through [`Out`] with synthetic exit codes
+//! (127 not found, 126 spawn failed, 124 timeout, -1 killed by signal / wait error). Failed commands are
+//! recorded through [`crate::infra::vlog::note_cmd_fail`]. Safe to call from many threads at once.
+use crate::infra::vlog;
 use std::{io::{Read, Write}, os::unix::process::CommandExt, path::Path, process::{Command, Stdio}, sync::{mpsc, Arc, Mutex}, thread, time::{Duration, Instant}};
 
+/// Result of a finished command.
 #[allow(dead_code)]
-pub struct Out { pub ok: bool, pub code: i32, pub text: String }
+pub struct Out {
+    /// True only if the process exited normally with status 0.
+    pub ok: bool,
+    /// Exit status, or a synthetic one: 127 not found, 126 spawn failed, 124 timed out and killed,
+    /// -1 killed by a signal or wait error.
+    pub code: i32,
+    /// Captured stdout followed by stderr (not interleaved), lossily decoded as UTF-8. For the synthetic
+    /// failures it holds the error message instead.
+    pub text: String,
+}
 
+/// Directories searched, in order, for a program. All are root-owned system directories.
 const DIRS: [&str; 6] = ["/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin"];
+/// The `PATH` handed to every child (the same directories as [`DIRS`]).
 const PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
+/// Resolves a program name to its absolute path in the fixed system directories, or `None` if it is not an existing file there.
+///
+/// Does not check the execute bit. Ignores the process `PATH` on purpose.
 pub fn find(name: &str) -> Option<String> {
     DIRS.iter().map(|d| format!("{d}/{name}")).find(|p| Path::new(p).is_file())
 }
+/// Runs `name` with `args` and the default 120 s timeout. See the module docs for the environment and codes.
 pub fn run(name: &str, args: &[&str]) -> Out { exec(name, args, None, 0, None) }
+/// Like [`run`] with an explicit timeout of `secs` seconds (0 means the default 120 s, not "no limit").
 pub fn run_t(name: &str, args: &[&str], secs: u64) -> Out { exec(name, args, None, secs, None) }
+/// Like [`run`], but writes `input` to the child's stdin.
+///
+/// The write happens before output is read and stdin is closed afterwards; input larger than the pipe buffer
+/// to a child that does not read it can block until the timeout kills it.
 pub fn run_in(name: &str, args: &[&str], input: &str) -> Out { exec(name, args, Some(input), 0, None) }
 
+/// Like [`run_t`], but the child starts in directory `dir` (a bad `dir` yields code 126).
 pub fn run_cwd(name: &str, args: &[&str], dir: &str, secs: u64) -> Out { exec(name, args, None, secs, Some(dir)) }
 
 /// Cap for commands run without an explicit timeout, so no single command can stall a step forever.
@@ -22,6 +54,10 @@ const DEFAULT_SECS: u64 = 120;
 /// Commands at least this slow get a `slow:` line in verbose.log, to show where a run spends its time.
 const SLOW_SECS: u64 = 3;
 
+/// Common entry for all `run*` functions: applies the default timeout, then logs slow and failed commands.
+///
+/// Side effects: appends a `slow:` line to verbose.log for commands taking at least [`SLOW_SECS`], and calls
+/// [`vlog::note_cmd_fail`] when the command failed.
 fn exec(name: &str, args: &[&str], input: Option<&str>, secs: u64, cwd: Option<&str>) -> Out {
     let secs = if secs == 0 { DEFAULT_SECS } else { secs };
     let t = Instant::now();
@@ -31,10 +67,14 @@ fn exec(name: &str, args: &[&str], input: Option<&str>, secs: u64, cwd: Option<&
         let a = args.join(" ");
         vlog::write("slow", &format!("{name} {} took {el}s (exit {})", if a.len() > 160 { format!("{}...", a.chars().take(160).collect::<String>()) } else { a }, o.code));
     }
-    if !o.ok { crate::vlog::note_cmd_fail(name, args, o.code, &o.text); }
+    if !o.ok { crate::infra::vlog::note_cmd_fail(name, args, o.code, &o.text); }
     o
 }
 
+/// Spawns a thread that drains `r` into `buf` until EOF or a read error.
+///
+/// When `step` is set, every completed line (split on `\n` or `\r`, truncated to 400 bytes) is published as
+/// that step's live activity via [`vlog::set_activity`].
 fn pump(mut r: impl Read + Send + 'static, buf: Arc<Mutex<Vec<u8>>>, step: Option<String>) -> thread::JoinHandle<()> {
     thread::spawn(move || {
         let (mut chunk, mut line) = ([0u8; 4096], Vec::new());
@@ -57,6 +97,12 @@ fn pump(mut r: impl Read + Send + 'static, buf: Arc<Mutex<Vec<u8>>>, step: Optio
     })
 }
 
+/// Spawns the command, enforces the timeout `secs` and collects its output.
+///
+/// On timeout the process group and the pid are SIGKILLed (`libc::kill`, the only unsafe code here). After
+/// the child ends, reader threads get up to 2 s to finish, so a grandchild holding the pipes open cannot hang
+/// the caller; output not yet read at that point is lost. Captures the calling thread's step name so the
+/// readers can report activity for it.
 fn exec_inner(name: &str, args: &[&str], input: Option<&str>, secs: u64, cwd: Option<&str>) -> Out {
     let Some(bin) = find(name) else {
         return Out { ok: false, code: 127, text: format!("{name}: not found") };

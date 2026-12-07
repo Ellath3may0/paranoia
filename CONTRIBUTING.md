@@ -1,0 +1,82 @@
+# Contributing
+
+Notes for working on paranoia. Read [docs/architecture.md](docs/architecture.md) first for how the pieces fit.
+
+## Setup
+
+Rust toolchain with the musl target:
+
+```bash
+rustup target add x86_64-unknown-linux-musl
+cargo check          # .cargo/config.toml selects the musl target
+cargo doc --no-deps --document-private-items --open
+```
+
+The tool only runs on Linux, but `cargo check` and `cargo doc` work from other systems as long as the musl
+target is installed. On Windows, make sure `cargo` and `rustc` come from the same rustup toolchain. A
+standalone Rust install earlier on `PATH` will not see the rustup targets and fails with
+`can't find crate for core`.
+
+Do not run the tool on your own machine. It changes networking, passwords, the firewall, schedulers, mounts
+and packages. Use a throwaway VM and take a snapshot first:
+
+```bash
+sudo ./paranoia --no-apt --no-passwords     # first run: no package or password changes
+```
+
+## Branches and commits
+
+- Branch names use a type prefix: `feat/…`, `fix/…`, `perf/…`, `refactor/…`, `docs/…`, `chore/…`.
+- Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/): `type(scope): summary`.
+  - Types: `feat`, `fix`, `perf`, `refactor`, `docs`, `test`, `build`, `ci`, `chore`.
+  - Scope is the module that changed, such as `runner`, `sched`, `bootloader`, `cmd`, `apt`.
+  - Use the body to say *why*, especially for anything that changes what the tool does to a machine.
+- Keep commits focused. A behaviour change and a refactor belong in separate commits.
+
+## Code layout rules
+
+- Respect the layers in `src/lib.rs`. `steps` may use `system`, `infra`, `ctx` and `config`. `infra` must not
+  use `steps`, `engine` or `cli`.
+- Steps are plain functions: `fn(&Ctx) -> Result<(), String>`.
+- Never call a program with `std::process::Command` directly. Use `infra::cmd` so you get the absolute path,
+  the cleared environment, the timeout and the logging.
+- Never trust `PATH`, the environment, or a file just because root can read it.
+- Anything that can wait on a daemon, a lock or the network needs an explicit timeout (`cmd::run_t`).
+- Write files that matter with `infra::util::write_file`, which clears immutable flags and renames atomically.
+- Constants that describe a site (addresses, ports, package lists, paths) belong in `src/config.rs`.
+
+## Adding a step
+
+1. Create `src/steps/<name>.rs` with a `pub fn run(c: &Ctx) -> Result<(), String>` and a `//!` header saying
+   what it does, what it touches and whether it needs apt.
+2. Declare it in `src/steps/mod.rs` (and add it to the table in that file's docs).
+3. Register it in `src/engine/registry.rs` with its `after` list. Set `apt` to `true` only if the step calls
+   apt for most of its run. The apt lock is taken per call anyway.
+4. Map it to a phase in `src/engine/phases.rs` (`of`) and give it a description and time estimate in
+   `engine::runner::meta`.
+5. Honour `--no-apt`: when `c.no_pkg` is set, call `c.report_only(...)` instead of changing packages.
+6. Use `c.warn(...)` for findings, `Err(...)` only when the step could not do its job.
+7. Update the graph in `docs/architecture.md` if the dependencies changed.
+
+## Documentation
+
+- `src/lib.rs` has `#![warn(missing_docs)]`. Every public item needs a `///` comment, and every module a `//!`
+  header. Document private items too when their behaviour is not obvious, including the security reason for a
+  check.
+- Describe side effects: files written, commands run, services touched, global state.
+- Check the docs build cleanly before you commit:
+
+  ```bash
+  RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --document-private-items
+  ```
+- Prose docs live in `README.md` (user view), `docs/` (design) and `ROADMAP.md` (plans and decisions).
+
+## Before you commit
+
+```bash
+cargo check
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --document-private-items
+```
+
+Then run the changed behaviour on a VM and look at `verbose.log` in `/run/paranoia`. The `slow:` lines show
+where time went.

@@ -1,19 +1,75 @@
 //! Dependency-aware parallel step runner with phases, live progress bars and a final report.
-use crate::{ctx::Ctx, phases, ui, vlog};
+//!
+//! Used by [`crate::cli::session`] with the graph from [`crate::engine::registry::all`].
+//!
+//! ## Scheduling model
+//!
+//! - [`run_all`] spawns **one scoped thread per step** up front. Each thread blocks on a shared
+//!   [`Condvar`] until every name in its `after` list is in the `done` set, then runs. When a step ends it
+//!   inserts itself into `done` and calls `notify_all`, waking all waiters to re-check.
+//! - With `--from=N`, steps in phases before `N` are not spawned and are pre-seeded as done.
+//! - The calling thread meanwhile is the **progress loop**, redrawing every 200 ms until all spawned
+//!   steps are done.
+//!
+//! ## Per-step lifecycle
+//!
+//! 1. For `apt` steps (unless `--no-apt`), print a dpkg-lock notice and call
+//!    [`crate::system::pkg::prepare_apt`].
+//! 2. [`vlog::begin`] opens a per-step verbose-log context on the thread, so command output and warnings
+//!    emitted during the step are attributed to it; [`vlog::end`] returns the collected warnings and failed
+//!    commands.
+//! 3. The step runs inside `catch_unwind`; a panic becomes `Err("panicked: ...")` using
+//!    [`vlog::take_panic`], so one broken step cannot take down the run.
+//! 4. A status line is printed with a tag: `ok` (success, no warnings), `WARN` (success but the step logged
+//!    warnings, listed in the final report) or `FAIL` (returned or panicked with an error). In verbose mode the
+//!    warnings and the last failed commands are printed too; the full detail always goes to `verbose.log`.
+//! 5. A failure adds `step NAME failed: ...` to `ctx.warnings` and the outcome is stored in a static result
+//!    table that [`report`] reads.
+//!
+//! ## Estimates, progress and ETA
+//!
+//! Each step has an estimated duration from [`meta`]. A running step's progress is `elapsed / (estimate *
+//! ratio)`, capped at 95% until it finishes; `ratio` is `actual / estimated` over finished steps, clamped to
+//! 0.25..=4. Overall progress is the estimate-weighted sum, and the ETA is the remaining estimate times
+//! `ratio`. On a TTY the bar block is redrawn; otherwise a one-line summary is printed every 15 s.
+//!
+//! ## Final report
+//!
+//! [`report`] prints and saves `final_report.txt`: attention warnings, the `upgrade` and `purge` outcomes, any
+//! skipped security upgrades and the log locations.
+use crate::{ctx::Ctx, engine::phases, infra::ui, infra::vlog};
 use std::{collections::HashSet, sync::{Condvar, Mutex}, time::{Duration, Instant}};
 
+/// One node of the step graph: a named unit of work and its prerequisites.
 pub struct Step {
+    /// Unique step name; also the key for [`meta`] and [`phases::of`].
     pub name: &'static str,
+    /// Names of steps that must finish (successfully or not) before this one starts.
     pub after: &'static [&'static str],
+    /// Whether the step may run apt, so the runner prints a lock notice and calls `prepare_apt` first.
     pub apt: bool,
+    /// The work. `Err` carries a message whose first line is shown in the status line and report.
     pub run: fn(&Ctx) -> Result<(), String>,
 }
 
+/// Outcome of every finished step as `(name, first line of the error if any)`, read by [`report`].
 static RESULTS: Mutex<Vec<(&'static str, Option<String>)>> = Mutex::new(Vec::new());
 
-struct Shared { done: HashSet<&'static str>, running: Vec<(&'static str, Instant)>, fin_est: f64, fin_secs: f64 }
+/// State shared between step threads and the progress loop, guarded by one mutex.
+struct Shared {
+    /// Steps that have finished (or were skipped by `--from`).
+    done: HashSet<&'static str>,
+    /// Steps currently executing, with their start time.
+    running: Vec<(&'static str, Instant)>,
+    /// Sum of estimated seconds of finished steps.
+    fin_est: f64,
+    /// Sum of actual seconds of finished steps.
+    fin_secs: f64,
+}
 
-/// (description, estimated seconds on a 2 vCPU / 4 GB VM), from the original step table.
+/// Description and estimated seconds on a 2 vCPU / 4 GB VM for a step, from the original step table.
+///
+/// Unknown names yield `("step", 5)`.
 pub fn meta(name: &str) -> (&'static str, u64) {
     match name {
         "passwords" => ("Change user and root passwords", 2),
@@ -44,7 +100,13 @@ pub fn meta(name: &str) -> (&'static str, u64) {
     }
 }
 
-/// Run every step whose phase is >= `from`. Steps in earlier phases count as already done.
+/// Runs every step whose phase is >= `from` in parallel, honouring `after`, and blocks until all finish.
+///
+/// Steps in earlier phases count as already done. Returns immediately if nothing is left to run. Prints the
+/// total time at the end. See the module docs for the scheduling model.
+///
+/// A step whose `after` names a step that never runs (unknown name or a cycle) would block forever, and
+/// so would this call.
 pub fn run_all(ctx: &Ctx, steps: &[Step], from: usize) {
     ui::init();
     let to_run: Vec<&Step> = steps.iter().filter(|s| phases::of(s.name) >= from).collect();
@@ -67,7 +129,7 @@ pub fn run_all(ctx: &Ctx, steps: &[Step], from: usize) {
                 let t = Instant::now();
                 shared.lock().unwrap().running.push((st.name, t));
                 vlog::begin(st.name);
-                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { if st.apt && !ctx.no_pkg { crate::pkg::prepare_apt(ctx); } (st.run)(ctx) })).unwrap_or_else(|_| Err(format!("panicked: {}", vlog::take_panic())));
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { if st.apt && !ctx.no_pkg { crate::system::pkg::prepare_apt(ctx); } (st.run)(ctx) })).unwrap_or_else(|_| Err(format!("panicked: {}", vlog::take_panic())));
                 let sl = vlog::end();
                 let secs = t.elapsed().as_secs_f64();
                 let first = |m: &str| m.lines().next().unwrap_or("").to_string();
@@ -150,6 +212,7 @@ pub fn run_all(ctx: &Ctx, steps: &[Step], from: usize) {
     println!("Total time: {}s", t0.elapsed().as_secs());
 }
 
+/// One report line for a step: finished OK, FAILED with its first error line, or did not run.
 fn step_line(name: &str, what: &str) -> String {
     match RESULTS.lock().unwrap().iter().find(|r| r.0 == name) {
         Some((_, None)) => format!("{what}: finished OK"),
@@ -158,6 +221,10 @@ fn step_line(name: &str, what: &str) -> String {
     }
 }
 
+/// Prints the final report and writes it to `final_report.txt` in the work directory.
+///
+/// The file is written best-effort (errors ignored) in case the terminal is gone. The work directory is
+/// tmpfs, so the file disappears on reboot.
 pub fn report(ctx: &Ctx) {
     let mut out = String::new();
     let w = ctx.warnings.lock().unwrap();

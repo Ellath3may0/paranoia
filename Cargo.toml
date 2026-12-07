@@ -5,6 +5,15 @@ license = "MIT"
 version = "0.4.0"
 edition = "2021"
 
+[lib]
+name = "paranoia"
+path = "src/lib.rs"
+
+[[bin]]
+name = "paranoia"
+path = "src/main.rs"
+doc = false # the library carries the docs; same name would collide in target/doc
+
 [dependencies]
 libc = "0.2"
 md-5 = "0.10"

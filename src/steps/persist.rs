@@ -1,7 +1,17 @@
 //! P3 persistence sweep (weakness 8). Report-only: unpackaged files in places that execute or load code.
-use crate::{ctx::Ctx, util};
+//!
+//! Registry step `persistence` (after `network_recheck`; no apt). Reads systemd unit directories, `ld.so.conf*`,
+//! udev rules, boot/login script directories, Python startup hooks (`.pth`, `sitecustomize.py`,
+//! `usercustomize.py`) and per-user login hooks (ssh rc, zsh, fish, autostart, user systemd). Nothing is
+//! modified; every hit is a [`Ctx::warn`] prefixed `PERSIST[tag]`. "Unpackaged" means not in the dpkg
+//! ownership index ([`Ctx::is_owned`]). [`unpackaged`] is also reused by [`crate::system::boot`].
+use crate::{ctx::Ctx, infra::util};
 use std::{fs, path::Path};
 
+/// Warns about every non-symlink file under `dir` that no package owns, tagged `PERSIST[tag]`.
+///
+/// Symlinks are skipped because systemd `wants/` and mask links are legitimate. For each hit, up to two
+/// lines starting with one of the `grep` prefixes (e.g. `Exec`) are appended to the message.
 pub fn unpackaged(c: &Ctx, dir: &str, tag: &str, grep: &[&str]) {
     for p in util::walk(dir) {
         if fs::symlink_metadata(&p).map_or(true, |m| m.file_type().is_symlink()) { continue; } // masks and wants links
@@ -12,6 +22,7 @@ pub fn unpackaged(c: &Ctx, dir: &str, tag: &str, grep: &[&str]) {
     }
 }
 
+/// Runs the whole persistence sweep; always `Ok`. Report-only.
 pub fn run(c: &Ctx) -> Result<(), String> {
     for d in ["/etc/systemd/system", "/run/systemd/system", "/usr/local/lib/systemd/system", "/etc/systemd/user", "/etc/systemd/network"] { unpackaged(c, d, "systemd", &["Exec"]); }
     unpackaged(c, "/etc/ld.so.conf.d", "ld", &[]);

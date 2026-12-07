@@ -1,11 +1,36 @@
-//! Native dpkg helpers: installed list, owned-path index, md5sums verification.
+//! Native dpkg helpers: installed list, owned-path index, md5sums verification, and serialised apt-get calls.
+//!
+//! Package knowledge is read straight from dpkg's files instead of running `dpkg -l`, `dpkg -S` or
+//! `dpkg --verify`, which is faster and does not depend on a trustworthy `PATH` or on lock availability:
+//!
+//! - **Installed list**: [`installed`] parses `/var/lib/dpkg/status` and keeps stanzas whose status is
+//!   exactly `install ok installed`.
+//! - **Owned-path index**: [`build_owned_index`] unions every `/var/lib/dpkg/info/*.list` into a set of
+//!   paths with a leading `/usr` removed (merged-`/usr` normalisation). [`crate::ctx::Ctx`] caches it and
+//!   answers [`crate::ctx::Ctx::is_owned`].
+//! - **Verification**: [`verify`] and [`tampered`] compare files with `/var/lib/dpkg/info/<pkg>.md5sums`.
+//!   Conffiles are not in md5sums and docs/man/locale paths are skipped. md5 here is only dpkg's own
+//!   format; it detects accidental or naive changes, not an attacker who also rewrote the md5sums file.
+//!   Hashes of our own baseline use sha256 ([`sha256_bytes`], [`sha256_file`]).
+//!
+//! Apt side: [`apt`] and [`apt_quick`] run `apt-get` through [`crate::infra::cmd::run_t`] while holding a
+//! process-wide lock taken **per call**, not per step, so one step's non-apt work can overlap another's
+//! apt call but two apt-get processes of ours never run together. [`prepare_apt`] is called before apt steps
+//! to clear background apt jobs and an interrupted dpkg. [`update_once`] throttles `apt-get update` to once
+//! per 15 minutes of this run.
 use md5::{Digest, Md5};
 use sha2::Sha256;
-use crate::cmd;
+use crate::infra::cmd;
 use std::{collections::HashSet, fs::File, io::Read, sync::Mutex, time::{Duration, Instant}};
 
+/// Directory holding dpkg's per-package `.list` and `.md5sums` files.
 const INFO: &str = "/var/lib/dpkg/info";
 
+/// Build the set of every path shipped by an installed package, from all `*.list` files.
+///
+/// A leading `/usr` is stripped (`/usr/bin/ls` becomes `/bin/ls`) so merged-`/usr` aliases compare equal;
+/// match [`crate::ctx::Ctx::is_owned`], which normalises the query the same way. Unreadable files and an
+/// unreadable directory are skipped, giving a smaller (possibly empty) set rather than an error.
 pub fn build_owned_index() -> HashSet<String> {
     let mut set = HashSet::new();
     if let Ok(rd) = std::fs::read_dir(INFO) {
@@ -24,6 +49,9 @@ pub fn build_owned_index() -> HashSet<String> {
 }
 
 /// Names of packages with status "install ok installed".
+///
+/// Parses `/var/lib/dpkg/status` stanza by stanza (blank-line separated). A missing file gives an empty list.
+/// Multi-arch packages are returned by bare `Package:` name, without the `:arch` suffix.
 pub fn installed() -> Vec<String> {
     let t = std::fs::read_to_string("/var/lib/dpkg/status").unwrap_or_default();
     let mut out = vec![];
@@ -38,11 +66,14 @@ pub fn installed() -> Vec<String> {
     out
 }
 
+/// Installed package names (see [`installed`]) for which the predicate `f` is true.
 pub fn installed_matching(f: impl Fn(&str) -> bool) -> Vec<String> {
     installed().into_iter().filter(|p| f(p)).collect()
 }
 
+/// Lowercase hex md5 of the file at `p`, or `None` if it cannot be opened or read.
 pub fn md5_file(p: &str) -> Option<String> { md5_of(p) }
+/// Streaming md5 of a file (64 KiB buffer); `None` on any open or read error.
 fn md5_of(p: &str) -> Option<String> {
     let mut f = File::open(p).ok()?;
     let mut h = Md5::new();
@@ -55,6 +86,7 @@ fn md5_of(p: &str) -> Option<String> {
     Some(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// Locate the md5sums file of `pkg`: `<pkg>.md5sums`, else the multi-arch `<pkg>:<arch>.md5sums`.
 fn md5sums_path(pkg: &str) -> Option<String> {
     let exact = format!("{INFO}/{pkg}.md5sums");
     if std::path::Path::new(&exact).exists() { return Some(exact); }
@@ -66,6 +98,10 @@ fn md5sums_path(pkg: &str) -> Option<String> {
 }
 
 /// Returns "changed /path" or "missing /path" lines. Conffiles are not in md5sums (same as `dpkg --verify` minus ' c ').
+///
+/// Paths under `/usr/share/{doc,man,info,locale,lintian}/` are skipped. A package with no md5sums file (or an
+/// unreadable one) yields an empty list, i.e. it is treated as clean. A path that exists but cannot be read
+/// is reported as "changed".
 pub fn verify(pkg: &str) -> Vec<String> {
     let Some(f) = md5sums_path(pkg) else { return vec![] };
     let t = std::fs::read_to_string(f).unwrap_or_default();
@@ -82,6 +118,9 @@ pub fn verify(pkg: &str) -> Vec<String> {
 }
 
 /// Parallel verify. Returns (package, first few bad files) for each failing package.
+///
+/// Splits `pkgs` into one chunk per CPU and runs [`verify`] on scoped threads. The result is sorted by
+/// package name. Note the per-package list is the full [`verify`] output, not truncated here.
 pub fn tampered(pkgs: &[String]) -> Vec<(String, Vec<String>)> {
     let n = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
     let chunk = pkgs.len().div_ceil(n).max(1);
@@ -97,10 +136,17 @@ pub fn tampered(pkgs: &[String]) -> Vec<(String, Vec<String>)> {
 }
 
 /// Serialises our own apt-get calls (held per call, not per step, so non-apt work in a step can overlap).
+///
+/// Not re-entrant: do not call [`apt`], [`apt_quick`] or [`prepare_apt`] while holding the guard.
 static APT_LOCK: Mutex<()> = Mutex::new(());
+/// Take [`APT_LOCK`], ignoring poisoning (a panicked holder must not block every later apt call).
 fn apt_lock() -> std::sync::MutexGuard<'static, ()> { APT_LOCK.lock().unwrap_or_else(|e| e.into_inner()) }
 
-/// apt-get with the standard non-interactive options (waits up to 30 min for the dpkg lock).
+/// apt-get with the standard non-interactive options ([`crate::config::APT_OPTS`]).
+///
+/// Holds the apt lock for the whole call. `secs` is the timeout passed to [`crate::infra::cmd::run_t`];
+/// `0` means a default cap of 240 s for `update` and 1800 s for anything else. Apt itself waits up to 300 s
+/// for the dpkg lock (`DPkg::Lock::Timeout`). Callers should run [`prepare_apt`] first.
 pub fn apt(args: &[&str], secs: u64) -> cmd::Out {
     let _g = apt_lock();
     // never wait forever: 0 means the default cap (4 min for update, 30 min for anything that installs)
@@ -111,6 +157,10 @@ pub fn apt(args: &[&str], secs: u64) -> cmd::Out {
 }
 
 /// Short-leash apt-get for early steps: 90 s lock wait, no pty, caller supplies the total cap.
+///
+/// Unlike [`apt`] it uses `--force-confnew`, 15 s network timeouts, and does not use
+/// [`crate::config::APT_OPTS`]. Holds the apt lock for the whole call. `secs` is used as given (no default
+/// for 0).
 pub fn apt_quick(args: &[&str], secs: u64) -> cmd::Out {
     let _g = apt_lock();
     let mut a = vec!["-y", "-o", "Dpkg::Options::=--force-confnew", "-o", "DPkg::Lock::Timeout=90", "-o", "Dpkg::Use-Pty=0",
@@ -120,9 +170,15 @@ pub fn apt_quick(args: &[&str], secs: u64) -> cmd::Out {
 }
 
 
+/// When the last successful `apt-get update` of this run finished (monotonic clock).
 static LAST_UPDATE: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// apt-get update at most once per 15 min of THIS run (monotonic clock, so it cannot be time-stomped).
+///
+/// Within the window it returns a synthetic successful [`crate::infra::cmd::Out`] without running anything.
+/// `quick` selects [`apt_quick`] (120 s cap) instead of [`apt`] (default 240 s cap). Only a successful update
+/// restarts the window; a failed one is retried by the next caller. The throttle mutex is held during the
+/// update, so concurrent callers wait for it and then reuse its result.
 pub fn update_once(quick: bool) -> cmd::Out {
     let mut g = LAST_UPDATE.lock().unwrap_or_else(|e| e.into_inner());
     if g.map_or(false, |t| t.elapsed().as_secs() < 900) { return cmd::Out { ok: true, code: 0, text: "apt lists already refreshed earlier in this run".into() }; }
@@ -131,7 +187,9 @@ pub fn update_once(quick: bool) -> cmd::Out {
     o
 }
 
+/// Lowercase hex sha256 of a byte slice.
 pub fn sha256_bytes(b: &[u8]) -> String { let mut h = Sha256::new(); h.update(b); h.finalize().iter().map(|x| format!("{x:02x}")).collect() }
+/// Lowercase hex sha256 of the file at `p` (streamed), or `None` if it cannot be opened or read.
 pub fn sha256_file(p: &str) -> Option<String> {
     let mut f = File::open(p).ok()?;
     let mut h = Sha256::new();
@@ -140,6 +198,7 @@ pub fn sha256_file(p: &str) -> Option<String> {
     Some(h.finalize().iter().map(|x| format!("{x:02x}")).collect())
 }
 
+/// `(pid, comm)` of every process in `/proc` whose `comm` name satisfies `f`. Processes that vanish mid-scan are skipped.
 fn pids_with_comm(f: impl Fn(&str) -> bool) -> Vec<(u32, String)> {
     std::fs::read_dir("/proc").into_iter().flatten().flatten().filter_map(|e| {
         let pid: u32 = e.file_name().to_string_lossy().parse().ok()?;
@@ -150,15 +209,23 @@ fn pids_with_comm(f: impl Fn(&str) -> bool) -> Vec<(u32, String)> {
 
 /// Called before every apt step: get Ubuntu's own apt jobs out of the way, wait out a foreign dpkg,
 /// and finish an interrupted dpkg run. Otherwise apt can sit silently on a lock.
+///
+/// Side effects, all while holding the apt lock:
+/// 1. Once per process, runtime-masks `packagekit.service` and `unattended-upgrades.service` (gone on reboot).
+/// 2. If background apt jobs (`unattended-upgr`, `packagekitd`, `apt.systemd.dai`, `aptd`) are running,
+///    warns, stops the apt-daily units, then sends SIGTERM and after 3 s SIGKILL to the survivors.
+/// 3. Waits up to 120 s for a foreign `dpkg`/`apt`/`apt-get`/`aptitude` process to exit, then warns and goes on.
+/// 4. If `dpkg --audit` reports problems or `/var/lib/dpkg/updates` is non-empty, runs `dpkg --configure -a`
+///    (600 s cap) and logs its output.
 pub fn prepare_apt(c: &crate::ctx::Ctx) {
     let _g = apt_lock();
     // dbus re-activates packagekit after every stop, so mask it for this boot (runtime mask, gone on reboot) once
     static MASKED: std::sync::Once = std::sync::Once::new();
     MASKED.call_once(|| {
-        let units: Vec<&str> = ["packagekit.service", "unattended-upgrades.service"].into_iter().filter(|u| crate::util::unit_exists(u)).collect();
+        let units: Vec<&str> = ["packagekit.service", "unattended-upgrades.service"].into_iter().filter(|u| crate::infra::util::unit_exists(u)).collect();
         if !units.is_empty() { let mut a = vec!["mask", "--runtime", "--now"]; a.extend(units); cmd::run_t("systemctl", &a, 60); }
     });
-    let act = |m: &str| if let Some(s) = crate::vlog::current_step() { crate::vlog::set_activity(&s, m); };
+    let act = |m: &str| if let Some(s) = crate::infra::vlog::current_step() { crate::infra::vlog::set_activity(&s, m); };
     let bg = |c: &str| ["unattended-upgr", "packagekitd", "apt.systemd.dai", "aptd"].contains(&c);
     let found = pids_with_comm(bg);
     if !found.is_empty() {

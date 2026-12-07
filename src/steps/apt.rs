@@ -1,11 +1,21 @@
-//! Port of step_remove_snap, step_start_background_upgrade (now two apt steps) and the purge list.
-//! All of these are registered with apt=true so the runner serialises them.
-use crate::{cmd, config as cf, ctx::Ctx, pkg, util};
+//! Port of `step_remove_snap`, `step_start_background_upgrade` (now two apt steps) and the purge list.
+//!
+//! Registry steps provided: `snap` ([`remove_snap`]), `upgrade` ([`upgrade`]) and `purge` ([`purge`]).
+//! All are registered with `apt = true`, and all need apt: under `--no-apt` (`c.no_pkg`) each reports what it
+//! would do through [`Ctx::report_only`] and changes nothing.
+//!
+//! Touches: `snap`, `apt-cache`, `apt-get` (via [`crate::system::pkg::apt`]), `apt-mark hold snapd`,
+//! `systemctl disable --now snapd*`, `umount -l /snap/*`, several snap data directories,
+//! `/etc/apt/preferences.d/nosnap.pref`, and `<work>/skipped_security_upgrades`.
+//! Package name lists come from [`crate::config`].
+use crate::{infra::cmd, config as cf, ctx::Ctx, system::pkg, infra::util};
 use std::{collections::HashSet, fs};
 
 /// Set once `snap list` times out: snapd is hung, so further snap calls would only burn their timeouts.
 static SNAPD_HUNG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Runs `snap` with a timeout; after the first timeout (exit 124) every later call fails immediately
+/// with a synthetic result so a hung snapd costs one timeout, not dozens.
 fn snap_cmd(args: &[&str], secs: u64) -> cmd::Out {
     use std::sync::atomic::Ordering::Relaxed;
     if SNAPD_HUNG.load(Relaxed) { return cmd::Out { ok: false, code: 124, text: "snapd is not responding, skipped".into() }; }
@@ -14,10 +24,23 @@ fn snap_cmd(args: &[&str], secs: u64) -> cmd::Out {
     o
 }
 
+/// Names of installed snaps (first column of `snap list`, header skipped); empty if snapd is hung or absent.
 fn snaps() -> Vec<String> {
     snap_cmd(&["list"], 15).text.lines().skip(1).filter_map(|l| l.split_whitespace().next().map(String::from)).collect()
 }
 
+/// Step `snap`: removes snapd entirely, first migrating any snap on the scored-services list to an apt package.
+///
+/// Snaps matching [`cf::SCORED_SNAP_REGEX`] are installed from apt when an apt candidate exists (their data
+/// is not copied, hence a warning). If one has no candidate, snapd is deliberately kept and the step fails
+/// with `Err`, so a scored service is not destroyed. Otherwise all snaps are purged (apps first, then core
+/// snaps, then snapd, retrying up to 3 rounds), snapd units are disabled, `/snap/*` mounts are lazily
+/// unmounted, the package is purged and held, snap directories are deleted, and a pin file of priority -10
+/// stops apt reinstalling it. Services of migrated snaps are restarted. snapd is removed because snaps
+/// bypass dpkg ownership and apt hardening, and a snap daemon is a persistence vector.
+///
+/// # Errors
+/// `Err` if a scored snap could not be migrated, or if a `snap` binary still exists afterwards.
 pub fn remove_snap(c: &Ctx) -> Result<(), String> {
     let have_snapd = pkg::installed().iter().any(|p| p == "snapd");
     if c.no_pkg {
@@ -70,9 +93,19 @@ fn pending_security() -> Vec<String> {
         .filter_map(|l| l.split_whitespace().nth(1).map(String::from)).collect()
 }
 
+/// True if a package is one of the upgrade targets: it matches [`cf::THREAT_PREFIXES`] and is not excluded by
+/// [`cf::UPGRADE_SKIP_PREFIXES`].
 fn threat(p: &str) -> bool { cf::THREAT_PREFIXES.iter().any(|t| p.starts_with(t)) && !cf::UPGRADE_SKIP_PREFIXES.iter().any(|t| p.starts_with(t)) }
 
-/// Targeted security upgrade only (no full upgrade). New kernels still need a reboot.
+/// Step `upgrade`: targeted security upgrade only (no full upgrade). New kernels still need a reboot.
+///
+/// Pending `-security` updates are found by simulation (`apt-get -s`, using the current package lists).
+/// Those matching `threat` are installed with `--only-upgrade`; the rest are written to
+/// `<work>/skipped_security_upgrades` for the user. A new `linux-image` triggers
+/// [`crate::system::boot::adopt_new_initrds`] so the boot baseline accepts the new initramfs.
+///
+/// # Errors
+/// `Err` if the apt install fails.
 pub fn upgrade(c: &Ctx) -> Result<(), String> {
     let sec = pending_security();
     let (tgt, skip): (Vec<String>, Vec<String>) = sec.into_iter().partition(|p| threat(p));
@@ -88,12 +121,13 @@ pub fn upgrade(c: &Ctx) -> Result<(), String> {
     let o = pkg::apt(&a, 0);
     c.log(&o.text);
     if o.ok {
-        if tgt.iter().any(|p| p.starts_with("linux-image")) { crate::fresh::adopt_new_initrds(c); }
+        if tgt.iter().any(|p| p.starts_with("linux-image")) { crate::system::boot::adopt_new_initrds(c); }
         Ok(())
     } else { Err("targeted upgrade failed (see main.log)".into()) }
 }
 
-/// Purge unscored remote-access packages (runs after the upgrade).
+/// Step `purge`: purges installed packages from [`cf::PURGE_PACKAGES`] (unscored remote-access tools), then
+/// runs `apt autoremove --purge`. Runs after the upgrade. Failure to purge only warns.
 pub fn purge(c: &Ctx) -> Result<(), String> {
     let inst: HashSet<String> = pkg::installed().into_iter().collect();
     let targets: Vec<&str> = cf::PURGE_PACKAGES.iter().copied().filter(|p| inst.contains(*p)).collect();

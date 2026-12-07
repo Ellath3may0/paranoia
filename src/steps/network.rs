@@ -1,7 +1,19 @@
-//! Port of step_fix_network. Idempotent; runs first and again as a final re-check.
-use crate::{cmd, config as cf, ctx::Ctx, util};
+//! Network lockdown: pins address, routes, DNS, `/etc/hosts` and netplan to the site constants, then audits
+//! network hooks, proxies and apt sources. Port of megascript's `step_fix_network`.
+//!
+//! Provides startup phase 1 (called from [`crate::cli::session`]), the `network_recheck` registry step
+//! (after `firewall`), and is re-run on every `--watch` iteration. Idempotent. Needs no apt.
+//!
+//! Touches: `ip` (addresses, routes, rules, neighbour cache), `sysctl -qp` on
+//! `/etc/sysctl.d/98-paranoia-net.conf`, `systemctl` (disables and masks `systemd-resolved`),
+//! `/etc/resolv.conf` and `/etc/hosts` (made immutable with `chattr +i`), `/etc/nsswitch.conf`,
+//! `/etc/netplan/*.yaml` (replaced by `01-paranoia.yaml`, old files backed up under `/root/netplan_backup_*`).
+//! The expected values come from [`crate::config`] (`WANT_CIDR`, `WANT_NET`, `WANT_GW`, `WANT_DNS`, `AD_IP`).
+use crate::{infra::cmd, config as cf, ctx::Ctx, infra::util};
 use std::{collections::BTreeSet, fs};
 
+/// Chooses the managed interface: the first (sorted) one backed by a hardware `device` node, else the
+/// interface of the IPv4 default route. `None` if neither exists.
 fn pick_iface() -> Option<String> {
     let mut names: Vec<String> = fs::read_dir("/sys/class/net").ok()?.flatten()
         .map(|e| e.file_name().to_string_lossy().into_owned()).collect();
@@ -11,8 +23,19 @@ fn pick_iface() -> Option<String> {
         .find_map(|l| l.split_whitespace().nth(4).map(String::from))
 }
 
+/// Splits command output into owned lines.
 fn lines(o: cmd::Out) -> Vec<String> { o.text.lines().map(String::from).collect() }
 
+/// Forces the interface to exactly one address, one default gateway and the connected route, then pins DNS,
+/// `/etc/hosts` and netplan and runs the hook/proxy/apt-source audit.
+///
+/// Removes extra addresses, routes, IPv6 default routes and policy-routing rules (an attacker with a
+/// rogue gateway or source-routed table can redirect traffic), warns about other live interfaces, sets
+/// ARP hardening sysctls and logs the gateway MAC for manual comparison. Replaces `/etc/resolv.conf` with
+/// the single configured nameserver and makes it immutable.
+///
+/// # Errors
+/// Returns `Err` only when no interface can be found (nothing is changed then). Individual `ip` failures are ignored.
 pub fn run(c: &Ctx) -> Result<(), String> {
     let Some(iface) = pick_iface() else { c.warn("NETWORK: no usable interface found, nothing changed"); return Err("no iface".into()) };
     let (cidr, net, gw, dns) = (cf::WANT_CIDR, cf::WANT_NET, cf::WANT_GW, cf::WANT_DNS);
@@ -87,9 +110,16 @@ pub fn run(c: &Ctx) -> Result<(), String> {
     Ok(())
 }
 
+/// Config keys in krb5/sssd/dovecot files whose values name directory servers (lowercase).
 const AD_KEYS: &[&str] = &["kdc", "admin_server", "master_kdc", "default_domain", "ad_domain", "ad_server",
     "ad_backup_server", "krb5_server", "ldap_uri", "uris", "hosts"];
 
+/// Pins the AD/Kerberos hostnames found in krb5, sssd and dovecot-ldap configs (plus `AD_EXTRA_NAMES`) to
+/// `AD_IP` in a managed block of `/etc/hosts`.
+///
+/// Defeats DNS/hosts poisoning of the domain controller: any existing line that names one of those hosts
+/// (exact token match) is dropped, and remaining unfamiliar entries are warned about. `/etc/hosts` is
+/// unlocked with `chattr -i` while rewriting and locked again. Does nothing (with a warning) if no names were found.
 fn pin_hosts(c: &Ctx) {
     let mut names: BTreeSet<String> = cf::AD_EXTRA_NAMES.iter().map(|s| s.to_lowercase()).collect();
     let mut srcs = vec!["/etc/krb5.conf".to_string(), "/etc/sssd/sssd.conf".to_string(), "/etc/dovecot/dovecot-ldap.conf.ext".to_string()];
@@ -139,6 +169,11 @@ fn pin_hosts(c: &Ctx) {
     util::chattr("/etc/hosts", true);
 }
 
+/// Replaces every `/etc/netplan/*.yaml` with a single static config (`01-paranoia.yaml`, mode 0600) so the
+/// lockdown survives reboot and DHCP cannot hand out a rogue gateway.
+///
+/// Backs up the original directory to `/root/netplan_backup_<timestamp>` on the first run only. The renderer
+/// follows whichever of NetworkManager or networkd is active. Runs `netplan generate` to validate.
 fn netplan(c: &Ctx, iface: &str) {
     let renderer = if cmd::run("systemctl", &["is-active", "--quiet", "NetworkManager"]).ok { "NetworkManager" } else { "networkd" };
     let mine = "/etc/netplan/01-paranoia.yaml";
@@ -156,6 +191,8 @@ fn netplan(c: &Ctx, iface: &str) {
     }
 }
 
+/// Report-only audit of things that can silently rewrite network state: unpackaged DHCP/ifupdown/NetworkManager/
+/// networkd-dispatcher hooks, proxy settings (which can man-in-the-middle apt) and apt sources outside `ubuntu.com`.
 fn audit(c: &Ctx) {
     // unpackaged hooks that can rewrite network state
     let mut hooks = vec![];

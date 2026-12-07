@@ -1,7 +1,23 @@
-//! Port of step_fix_permissions and step_check_binary_integrity.
-use crate::{cmd, config as cf, ctx::Ctx, pkg, util::{self, chmod, lchown, NOID}};
+//! Ownership and mode repair, plus package-based binary integrity. Ports of megascript's
+//! `step_fix_permissions` and `step_check_binary_integrity`.
+//!
+//! Registry steps: `integrity` (after `kill_sessions`; needs apt, since it may reinstall) and `permissions`
+//! (after `network_recheck`; no apt). `permissions` walks `/`, `/etc`, `/root` and `/home` without crossing
+//! filesystems, and touches account databases, sudoers, ssh/kerberos/sssd/dovecot/roundcube configs, crontabs
+//! and (via `postfix set-permissions`) postfix. `integrity` verifies [`crate::config::CRITICAL_PACKAGES`]
+//! with dpkg md5sums and runs `apt-get --reinstall install` through [`crate::system::pkg::apt`].
+use crate::{infra::cmd, config as cf, ctx::Ctx, system::pkg, infra::util::{self, chmod, lchown, NOID}};
 use std::{fs, os::unix::fs::{MetadataExt, PermissionsExt}, path::Path};
 
+/// Normalises ownership and permissions on sensitive paths and strips dangerous bits across the filesystem.
+///
+/// Re-indexes package ownership first so packages installed during the run count as owned. Then: root-owned
+/// `/`, `/etc`, `/root`; no group/world-writable files under `/etc`; correct modes for passwd/shadow/sudoers/
+/// ssh keys/keytab/sssd/dovecot/roundcube/crontabs; each `/home/<user>` chowned to its user and mode 0700;
+/// finally one pass over `/` removing world-write from files and non-sticky directories, and stripping
+/// setuid/setgid from files **not owned by any package** (an attacker's planted SUID shell). Warns for each strip.
+///
+/// Always returns `Ok`; individual chown/chmod failures are ignored.
 pub fn permissions(c: &Ctx) -> Result<(), String> {
     c.reindex(); // packages installed since startup must count as owned
     let root = Path::new("/");
@@ -76,6 +92,11 @@ pub fn permissions(c: &Ctx) -> Result<(), String> {
     Ok(())
 }
 
+/// Verifies critical packages against dpkg's md5sums and reinstalls any that fail.
+///
+/// Under `--no-apt` it only reports what it would reinstall. Otherwise it reinstalls and re-verifies,
+/// warning `STILL TAMPERED` for files that remain wrong (the package cache or md5sums may themselves be
+/// compromised; see `--strict` in [`crate::steps::strict`]). Runs early so later steps use trustworthy binaries.
 pub fn integrity(c: &Ctx) -> Result<(), String> {
     let pk = pkg::installed_matching(|p| cf::CRITICAL_PACKAGES.contains(&p));
     let bad = pkg::tampered(&pk);

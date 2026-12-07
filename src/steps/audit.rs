@@ -1,19 +1,40 @@
 //! P3: content audits of ssh, authorized_keys, sudo, accounts, PAM, capabilities, apt hooks.
 //! Mostly report-only; the only automatic fixes are locking empty-password accounts and
 //! disabling unpackaged apt hooks (.disabled is ignored by apt).
-use crate::{cmd, ctx::Ctx, util};
+//!
+//! Registry step provided: `audit` ([`run`], after `permissions`). [`apt_hooks`] is not part of that step: it is
+//! called directly from [`crate::cli::session`] before any apt call. Needs no apt.
+//!
+//! Reads `sshd -T` output, `/etc/ssh/sshd_config*`, users' `authorized_keys`, `/etc/sudoers*`, `/etc/passwd`,
+//! `/etc/shadow`, `/etc/group`, `/etc/pam.d/*` and `getcap -r /`; runs `passwd -l` on empty-password accounts;
+//! renames files under `/etc/apt/apt.conf.d`. "Unpackaged" is decided by [`Ctx::is_owned`].
+use crate::{infra::cmd, ctx::Ctx, infra::util};
 use std::{collections::HashMap, fs, os::unix::fs::MetadataExt};
 
-struct Acct { name: String, uid: u32, shell: String, home: String }
+/// A parsed `/etc/passwd` line (only the fields the audits need).
+struct Acct {
+    /// Login name.
+    name: String,
+    /// Numeric user id.
+    uid: u32,
+    /// Login shell path.
+    shell: String,
+    /// Home directory.
+    home: String,
+}
 
+/// Parses `/etc/passwd`, skipping malformed lines.
 fn accounts() -> Vec<Acct> {
     util::read("/etc/passwd").lines().filter_map(|l| {
         let f: Vec<&str> = l.split(':').collect();
         (f.len() >= 7).then(|| Some(Acct { name: f[0].into(), uid: f[2].parse().ok()?, home: f[5].into(), shell: f[6].into() }))?
     }).collect()
 }
+/// True if the shell lets someone log in (not empty, nologin, false, sync, halt or shutdown).
 fn login_shell(s: &str) -> bool { !(s.is_empty() || s.ends_with("nologin") || s.ends_with("/false") || s.ends_with("/sync") || s.ends_with("/halt") || s.ends_with("/shutdown")) }
 
+/// Effective sshd settings from `sshd -T` (lower-cased key to all values). `-T` is used because it resolves
+/// includes and defaults the way the daemon does. Returns an empty map, after logging, if the command fails.
 fn sshd(c: &Ctx) -> HashMap<String, Vec<String>> {
     let mut m: HashMap<String, Vec<String>> = HashMap::new();
     let o = cmd::run("sshd", &["-T"]);
@@ -22,6 +43,9 @@ fn sshd(c: &Ctx) -> HashMap<String, Vec<String>> {
     m
 }
 
+/// Warns about risky effective sshd settings (root login, empty passwords, `PermitUserEnvironment`,
+/// `GatewayPorts`, `AuthorizedKeysCommand`, `ForceCommand`, extra `AcceptEnv`, TCP forwarding), unpackaged
+/// `sshd_config.d` drop-ins and `Match` blocks, all of which can grant access or run code at login.
 fn ssh_config(c: &Ctx, cfg: &HashMap<String, Vec<String>>) {
     if cfg.is_empty() { return; }
     let one = |k: &str| cfg.get(k).and_then(|v| v.first()).cloned().unwrap_or_default();
@@ -37,6 +61,10 @@ fn ssh_config(c: &Ctx, cfg: &HashMap<String, Vec<String>>) {
     }
 }
 
+/// Lists every key in every login-capable account's authorized_keys files (using sshd's own
+/// `AuthorizedKeysFile` patterns plus `authorized_keys2`), including key options, and warns if such a file is
+/// group/world writable. Every key is reported, not only suspicious ones, so the admin can compare against
+/// the expected list.
 fn authorized_keys(c: &Ctx, cfg: &HashMap<String, Vec<String>>) {
     let pats: Vec<String> = cfg.get("authorizedkeysfile").map(|v| v.iter().flat_map(|s| s.split_whitespace().map(String::from).collect::<Vec<_>>()).collect())
         .unwrap_or_else(|| vec![".ssh/authorized_keys".into(), ".ssh/authorized_keys2".into()]);
@@ -57,6 +85,8 @@ fn authorized_keys(c: &Ctx, cfg: &HashMap<String, Vec<String>>) {
     }
 }
 
+/// Warns about unpackaged `sudoers.d` files, sudoers lines using `NOPASSWD`, `!authenticate`, `SETENV`,
+/// `LD_PRELOAD` or `env_keep`, and lists members of the sudo/admin/wheel groups.
 fn sudo(c: &Ctx) {
     let mut files = vec!["/etc/sudoers".to_string()];
     for p in util::files_in("/etc/sudoers.d") { let s = p.display().to_string(); if !s.ends_with("README") && !c.is_owned(&s) { c.warn(format!("SUDO: unpackaged sudoers.d file {s}")); } files.push(s); }
@@ -70,6 +100,9 @@ fn sudo(c: &Ctx) {
     c.warn(format!("SUDO: privileged groups: {}", members.join(" ")));
 }
 
+/// Account audit: extra UID 0 accounts, system accounts with a login shell, other users with usable
+/// passwords (not changed), and accounts with an empty shadow password, which are locked with `passwd -l`
+/// (one of the two automatic fixes in this module).
 fn accts(c: &Ctx) {
     let acc = accounts();
     for a in acc.iter().filter(|a| a.uid == 0 && a.name != "root") { c.warn(format!("ACCOUNTS: extra UID 0 account: {}", a.name)); }
@@ -86,6 +119,8 @@ fn accts(c: &Ctx) {
     if !other.is_empty() { c.warn(format!("ACCOUNTS: other local users with usable passwords (NOT changed): {}", other.join(" "))); }
 }
 
+/// Warns about PAM lines with `nullok` (empty passwords accepted) or a `sufficient pam_permit.so` auth rule
+/// (authentication bypass).
 fn pam(c: &Ctx) {
     for f in util::files_in("/etc/pam.d") { for l in util::read(&f.to_string_lossy()).lines() {
         let t = l.trim(); if t.starts_with('#') { continue; }
@@ -93,6 +128,8 @@ fn pam(c: &Ctx) {
     } }
 }
 
+/// Warns about file capabilities (`getcap -r /`, 180 s limit) on unpackaged files: a capability such as
+/// `cap_setuid` is a SUID-like backdoor that `find -perm` does not show. Skipped if `getcap` is missing.
 fn caps(c: &Ctx) {
     if cmd::find("getcap").is_none() { return; }
     for l in cmd::run_t("getcap", &["-r", "/"], 180).text.lines() {
@@ -102,6 +139,11 @@ fn caps(c: &Ctx) {
 }
 
 /// Run BEFORE any apt call (weakness 3): unpackaged hooks are renamed to *.disabled, unpackaged keys are reported.
+///
+/// Apt hooks (`Pre-Invoke`, `Post-Invoke`, `DPkg::Tools::Options`, ...) run commands as root on every apt
+/// call, so a planted one would fire as soon as paranoia itself uses apt. Unpackaged signing keys in the
+/// trusted keyring directories (and a legacy `trusted.gpg`) are only reported, since they let an attacker
+/// repository be accepted.
 pub fn apt_hooks(c: &Ctx) {
     const KEYS: &[&str] = &["pre-invoke", "post-invoke", "pre-install-pkgs", "update::pre-invoke", "update::post-invoke", "dpkg::tools::options", "apt::update::"];
     let mut files: Vec<String> = util::files_in("/etc/apt/apt.conf.d").iter().map(|p| p.display().to_string()).collect();
@@ -118,6 +160,7 @@ pub fn apt_hooks(c: &Ctx) {
     if util::files_in("/etc/apt/trusted.gpg.d").is_empty() && std::path::Path::new("/etc/apt/trusted.gpg").exists() { c.warn("APT: legacy /etc/apt/trusted.gpg keyring present"); }
 }
 
+/// Step `audit`: runs the ssh, authorized_keys, sudo, account, PAM and capability audits. Always returns `Ok`.
 pub fn run(c: &Ctx) -> Result<(), String> {
     let cfg = sshd(c);
     ssh_config(c, &cfg);
