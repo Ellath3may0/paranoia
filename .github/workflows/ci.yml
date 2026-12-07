@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  lint:
+    name: Clippy and docs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      # .cargo/config.toml selects the musl target, which is what ships
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Rustdoc
+        run: cargo doc --no-deps --document-private-items
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+  test:
+    name: Unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # The tests run on the runner, so use the host target. Setting RUSTFLAGS replaces the static-linking
+      # flags from .cargo/config.toml, which only apply to the musl release build.
+      - name: Test
+        run: cargo test --target x86_64-unknown-linux-gnu
+        env:
+          RUSTFLAGS: -C debuginfo=0
+
+  build:
+    name: Release build (musl, static)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release
+      - name: Check the binary is static
+        run: |
+          bin=target/x86_64-unknown-linux-musl/release/paranoia
+          file "$bin"
+          if ldd "$bin" 2>/dev/null | grep -q '=>'; then echo "binary is dynamically linked"; exit 1; fi
+      - name: Smoke test
+        run: |
+          target/x86_64-unknown-linux-musl/release/paranoia --version
+          target/x86_64-unknown-linux-musl/release/paranoia --list-phases
+      - uses: actions/upload-artifact@v4
+        with:
+          name: paranoia-x86_64-unknown-linux-musl
+          path: target/x86_64-unknown-linux-musl/release/paranoia
+          retention-days: 7

@@ -86,10 +86,23 @@ cycle fails `cargo test` instead of hanging a run. Add a test next to any pure l
 ## Before you commit
 
 ```bash
-cargo check
+cargo clippy --all-targets -- -D warnings
 cargo test --target x86_64-unknown-linux-gnu    # on Linux, see above
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --document-private-items
 ```
+
+These are the same checks CI runs (`.github/workflows/ci.yml`): clippy and rustdoc on the musl target, unit tests
+on the host target, and a static musl release build with a `--version` smoke test. A pull request needs all
+three jobs green.
+
+`cargo fmt` is deliberately not enforced. The code uses a dense one-statement-per-line style that rustfmt
+would rewrite wholesale, so match the surrounding code instead.
+
+## Releases
+
+1. Bump `version` in `Cargo.toml` (this also updates `Cargo.lock`).
+2. Move the relevant entries from the top of `CHANGELOG.md` under a new version heading.
+3. Tag the commit `vX.Y.Z` after it is merged to `main`.
 
 Then run the changed behaviour on a VM and look at `verbose.log` in `/run/paranoia`. The `slow:` lines show
 where time went.
