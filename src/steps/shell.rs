@@ -1,7 +1,16 @@
-//! Port of step_reset_shell_profiles + reinstall_shell_packages. Runs BEFORE preflight.
+//! Shell profile reset (startup phase 2, runs before preflight). Port of megascript's `step_reset_shell_profiles`
+//! and `reinstall_shell_packages`.
+//!
+//! Not a registry step: [`run`] is called from [`crate::cli::session`]. Verifies `bash` and `base-files` against
+//! dpkg and reinstalls them if modified (apt, skipped under `--no-apt`), removes `/etc/ld.so.preload`, reduces
+//! `/etc/environment` to its `PATH=` line, strips `PROMPT_COMMAND` from `/etc/profile.d/*.sh`, and replaces the
+//! bash startup files of local accounts with the `/etc/skel` defaults. Runs first so no poisoned rc file
+//! executes while later phases (including password entry) run.
 use crate::{infra::cmd, config as cf, ctx::Ctx, system::pkg, infra::util};
 use std::{ffi::CString, fs};
 
+/// Files of `bash`/`base-files` that fail dpkg verification, plus modified conffiles (`/etc/profile`,
+/// `/etc/bash.bashrc`, `/etc/skel/*`) that md5sums do not cover. Sorted and de-duplicated.
 fn modified() -> Vec<String> {
     let mut v: Vec<String> = pkg::tampered(&["bash".into(), "base-files".into()]).into_iter()
         .flat_map(|(_, f)| f).collect();
@@ -11,6 +20,8 @@ fn modified() -> Vec<String> {
     v.sort(); v.dedup(); v
 }
 
+/// Runs `apt-get update` and reinstalls `bash` and `base-files` to restore pristine defaults, warning on
+/// failure (lock held, stale lists, unreachable mirror) and if files are still modified afterwards.
 fn reinstall(c: &Ctx) {
     println!("[reset] apt-get update");
     let o = pkg::update_once(true);
@@ -35,6 +46,11 @@ fn local_accounts() -> Vec<(String, u32, u32, String)> {
     }).collect()
 }
 
+/// Performs the whole profile reset described in the module docs.
+///
+/// Overwrites `.bashrc`, `.profile` and `.bash_logout` in each local account's home (uid 0, uid >= 1000, configured admins) from `/etc/skel` (chowned,
+/// mode 0644) and deletes `.bash_profile`, `.bash_login`, `.bash_aliases`, `.inputrc`, `.pam_environment`. A
+/// pre-existing `/etc/ld.so.preload` is recorded as a preflight [`Ctx::finding`]. Always returns `Ok`.
 pub fn run(c: &Ctx) -> Result<(), String> {
     println!("[reset] scanning bash and base-files");
     let m = modified();

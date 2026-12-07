@@ -1,10 +1,40 @@
-//! Port of step_check_bootloader and step_remove_schedulers.
+//! Bootloader verification and scheduler removal. Ports of megascript's `step_check_bootloader` and
+//! `step_remove_schedulers`.
+//!
+//! Registry steps: `bootloader` ([`bootloader`], after `integrity`, no apt flag) and `schedulers`
+//! ([`schedulers`], after `snap`, uses apt). `upgrade` waits for both.
+//!
+//! ## Bootloader
+//! Verifies packages matching [`crate::config::BOOT_PREFIXES`] with dpkg md5sums and reinstalls them if they
+//! fail (or only reports under `--no-apt`). Then strips `init=`, `rd.break*`, `systemd.unit=` and `single` from
+//! `GRUB_CMDLINE*` in `/etc/default/grub`, flags suspicious `/etc/grub.d` scripts, and calls
+//! [`crate::system::boot::boot_rebuild`], which runs `update-grub`/`update-initramfs` only when content hashes
+//! show it is needed. Reinstall happens *before* the rebuild so the rebuild uses verified files.
+//!
+//! ## Schedulers (cron, at, anacron, systemd timers)
+//! Archive layout under root's home (from `/etc/passwd`, default `/root`):
+//! `scheduled_jobs_archive/<YYYYmmdd-HHMMSS>/files/...` (original paths preserved via `cp -a --parents`) and
+//! `scheduled_jobs_archive/<timestamp>/JOBS_SUMMARY.txt`; all are mode 0700/0600. Order of operations:
+//! 1. write the summary while cron and atd still run (cron entries, `cron.*` listings, `atq`/`at -c`, timers, linger);
+//! 2. archive [`crate::config::SCHED_PATHS`], linger state and custom `.timer` files with their services;
+//! 3. stop and disable [`crate::config::SCHED_UNITS`];
+//! 4. delete custom timers and linger files, mask every other timer not in [`crate::config::KEEP_TIMERS`];
+//! 5. delete the job data (the archive keeps copies);
+//! 6. purge [`crate::config::SCHED_PKGS`] unless an `apt-get -s purge` simulation shows that a package matching
+//!    [`crate::config::SCHED_SCORED`] would also be removed; on success pin them to priority -10;
+//! 7. lock the [`crate::config::SCHED_BINS`] binaries and warn if `crontab`/`at`/`atd`/`cron` remain executable.
+//!
+//! Rationale: scheduled jobs are the most common persistence and re-infection mechanism.
 use crate::{infra::cmd, config as cf, ctx::Ctx, system::pkg, infra::util};
 use std::{fs, path::Path};
 
+/// Installed packages whose name starts with one of [`crate::config::BOOT_PREFIXES`] (grub, kernel, initramfs...).
 fn boot_pkgs() -> Vec<String> { pkg::installed_matching(|p| cf::BOOT_PREFIXES.iter().any(|x| p.starts_with(x))) }
+/// Joins the first five changed files of a tamper result with `;` for log messages.
 fn first5(v: &[(String, Vec<String>)]) -> String { v.iter().flat_map(|x| x.1.iter()).take(5).cloned().collect::<Vec<_>>().join(";") }
 
+/// Removes boot-hijack kernel parameters from the quoted value of one `GRUB_CMDLINE*` line. Lines without a
+/// quoted value are returned unchanged. `init=`/`rd.break`/`systemd.unit=`/`single` give a root shell at boot.
 fn strip_params(line: &str) -> String {
     // drop init=, rd.break*, systemd.unit= and "single" inside the quoted value
     let (Some(a), Some(b)) = (line.find('"'), line.rfind('"')) else { return line.to_string() };
@@ -14,6 +44,11 @@ fn strip_params(line: &str) -> String {
     format!("{}\"{}\"{}", &line[..a], kept.join(" "), &line[b + 1..])
 }
 
+/// Verifies and, if needed, reinstalls boot packages, cleans `/etc/default/grub`, then triggers
+/// [`crate::system::boot::boot_rebuild`] and re-checks `/boot/grub/grub.cfg`.
+///
+/// Rewrites `/etc/default/grub` and chowns `grub.cfg` to root. Warns `UNFIXABLE` if files still fail
+/// verification after a reinstall. Always returns `Ok`.
 pub fn bootloader(c: &Ctx) -> Result<(), String> {
     let pk = boot_pkgs();
     let bad = pkg::tampered(&pk);
@@ -45,10 +80,16 @@ pub fn bootloader(c: &Ctx) -> Result<(), String> {
     Ok(())
 }
 
+/// Copies `p` (if it exists, symlinks included) into `files_dir`, keeping its absolute path via `cp -a --parents`.
 fn archive(files_dir: &str, p: &str) {
     if fs::symlink_metadata(p).is_ok() { cmd::run("cp", &["-a", "--parents", p, files_dir]); }
 }
 
+/// Archives, disables and removes every scheduler; see the module docs for the archive layout and step order.
+///
+/// # Errors
+/// `Err` only if the archive directory cannot be created, in which case nothing is deleted. Other failures
+/// are ignored or warned about (a failed purge leaves the daemons masked and binaries locked).
 pub fn schedulers(c: &Ctx) -> Result<(), String> {
     let home = util::read("/etc/passwd").lines().find_map(|l| { let f: Vec<&str> = l.split(':').collect(); (f.first() == Some(&"root")).then(|| f.get(5).unwrap_or(&"/root").to_string()) }).unwrap_or("/root".into());
     let ts = cmd::run("date", &["+%Y%m%d-%H%M%S"]).text.trim().to_string();

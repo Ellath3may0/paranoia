@@ -1,7 +1,26 @@
-//! Port of step_mitigate_kernel_lpes, step_check_mail_and_php, step_stop_memory_only_processes.
+//! Port of `step_mitigate_kernel_lpes`, `step_check_mail_and_php`, `step_stop_memory_only_processes`.
+//!
+//! Registry steps provided: `lpe` ([`lpe`], after `kill_sessions`), `mail_php` ([`mail_php`]) and
+//! `memory_only` ([`memory_only`]), the last two after `network_recheck`. None needs apt, though
+//! [`memory_only`] asks dpkg whether a binary is packaged.
+//!
+//! Touches: `/run/modprobe.d/disable-kernel-lpe-modules.conf`, `modprobe`, `/proc/modules`, `/sys/module/kvm_*`;
+//! `postconf`, `doveconf`, `/etc/php/**/php.ini`, Roundcube and web roots (read only); `/proc/<pid>/exe` and
+//! `SIGKILL` for suspicious processes. Module and directory lists come from [`crate::config`].
 use crate::{infra::cmd, config as cf, ctx::Ctx, infra::util};
 use std::{fs, path::Path};
 
+/// Step `lpe`: blocks the kernel modules in [`cf::LPE_MODULES`] (known local-privilege-escalation
+/// attack surface) until reboot, and turns off KVM nested virtualization.
+///
+/// Writes a modprobe config under `/run` (a tmpfs, so the block disappears on reboot and cannot brick boot)
+/// with `install <m> /bin/false` plus `blacklist`, unloads loaded modules, and then verifies: `modprobe -n -v`
+/// must show `/bin/false`. Warns about modules built into the kernel (cannot be blocked), modules still
+/// loaded because in use, failed block checks, and nested KVM still enabled. It always ends with a summary
+/// warning, since this is a stopgap until a patched kernel is installed.
+///
+/// # Errors
+/// `Err` only if the config file cannot be written.
 pub fn lpe(c: &Ctx) -> Result<(), String> {
     let rel = util::read("/proc/sys/kernel/osrelease").trim().to_string();
     let builtin = util::read(&format!("/lib/modules/{rel}/modules.builtin"));
@@ -33,16 +52,27 @@ pub fn lpe(c: &Ctx) -> Result<(), String> {
     Ok(())
 }
 
+/// True if a postfix `mynetworks` value contains `0.0.0.0/0`, `::/0` or an IPv4 prefix shorter than /16,
+/// meaning almost anyone may relay mail.
 fn broad_net(s: &str) -> bool {
     s.split([' ', ',']).filter(|t| !t.is_empty()).any(|t| {
         t == "0.0.0.0/0" || t == "::/0" || (t.contains('.') && t.split_once('/').and_then(|x| x.1.parse::<u8>().ok()).map_or(false, |n| n < 16))
     })
 }
 
+/// True if the text contains a `phpinfo(` call (whitespace allowed before the parenthesis); a bare mention
+/// of the word does not count.
 fn has_phpinfo(t: &str) -> bool {
     t.match_indices("phpinfo").any(|(i, _)| t[i + 7..].trim_start().starts_with('('))
 }
 
+/// Step `mail_php`: report-only audit of mail and PHP web-app configuration.
+///
+/// Checks postfix for open-relay settings (broad `mynetworks`, no `reject_unauth_destination`, no TLS), dovecot for
+/// `ssl = no` or plaintext auth, every `php.ini` for `expose_php`, `display_errors` and `allow_url_include`,
+/// leftover Roundcube `installer` directories, `phpinfo()` files under `/var/www` and `/usr/share/roundcube`,
+/// and `enable_installer` in `/etc/roundcube`. The installer and phpinfo leftovers expose configuration or
+/// allow remote code execution. Always returns `Ok`.
 pub fn mail_php(c: &Ctx) -> Result<(), String> {
     if cmd::find("postconf").is_some() {
         let mn = cmd::run("postconf", &["-h", "mynetworks"]).text;
@@ -86,6 +116,11 @@ pub fn mail_php(c: &Ctx) -> Result<(), String> {
 }
 
 /// Deleted/memfd binaries, plus (new) unpackaged binaries running from tmp/home dirs. Packaged-but-updated binaries are only reported.
+///
+/// Step `memory_only`. Malware often runs from a `memfd` or deletes its own file to leave nothing on disk. A
+/// process whose `/proc/<pid>/exe` is memfd, deleted or under [`cf::SUSPECT_EXE_DIRS`] is `SIGKILL`ed unless
+/// the binary is packaged (owned, or `dpkg -S` knows it). Processes in [`super::accounts::protected`] are spared.
+/// A deleted but packaged binary just means an upgrade happened, so only a restart warning is issued. Always returns `Ok`.
 pub fn memory_only(c: &Ctx) -> Result<(), String> {
     let ps = super::accounts::procs();
     let keep = super::accounts::protected(c, &ps);

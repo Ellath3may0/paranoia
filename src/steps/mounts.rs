@@ -1,8 +1,22 @@
 //! P3 mount hardening: /tmp, /var/tmp, /dev/shm noexec,nosuid,nodev and /proc hidepid=2. Live now plus fstab for next boot.
+//!
+//! Registry step provided: `mounts` ([`run`], after `memory_only` and `temp_files`). Needs no apt.
+//!
+//! Touches: `mount` (bind and remount), `/proc/mounts` and `/etc/fstab` (lines appended only for
+//! mountpoints fstab does not define). The `noexec` bit stops attackers executing dropped payloads from
+//! world-writable directories; `hidepid=2` hides other users' processes.
 use crate::{infra::cmd, ctx::Ctx, infra::util};
 
+/// True if `p` is currently a mountpoint according to `/proc/mounts`.
 fn mounted(p: &str) -> bool { util::read("/proc/mounts").lines().any(|l| l.split_whitespace().nth(1) == Some(p)) }
 
+/// Step `mounts`: remounts `/dev/shm`, `/tmp` and `/var/tmp` `noexec,nosuid,nodev` and `/proc` `hidepid=2`,
+/// then adds fstab entries so it survives a reboot.
+///
+/// A directory that is not a mountpoint is first bind-mounted onto itself so options can be applied without
+/// a separate filesystem. Failures only warn. The fstab change turns `/tmp` into a tmpfs at next boot, which
+/// can break installers that run from `/tmp`, hence the warning. It is ordered after `temp_files` and
+/// `memory_only`, so those steps see the directories before the new options apply. Always returns `Ok`.
 pub fn run(c: &Ctx) -> Result<(), String> {
     let opts = "noexec,nosuid,nodev";
     for p in ["/dev/shm", "/tmp", "/var/tmp"] {

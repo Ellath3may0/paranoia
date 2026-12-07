@@ -1,8 +1,20 @@
 //! Attackers use chattr +i/+a (and ro remounts, bind mounts over files) to make cleanup silently fail.
 //! This runs first, before any step changes anything, and again on every --watch cycle.
+//!
+//! Not a registry step: [`sweep`] is called from [`crate::cli::session`] and from [`crate::engine::watch`].
+//! Needs no apt. Touches file attributes under [`cf::IMMUTABLE_SWEEP`] (via
+//! [`crate::infra::util::clear_immutable`]), `mount -o remount,rw`, `/proc/mounts`, and writes
+//! `<work>/immutable_cleared.txt`. Results are reported as preflight [`Ctx::finding`]s.
 use crate::{infra::cmd, config as cf, ctx::Ctx, infra::util};
 use std::fs;
 
+/// Clears immutable/append-only attributes, remounts known read-only mounts read-write and flags bind-mounts
+/// over files.
+///
+/// Only attributes found now and not previously cleared by paranoia are reported (the first 20 inline, all
+/// in `immutable_cleared.txt`). Mounts in [`cf::RW_MOUNTS`] that are `ro` are remounted `rw`, because a
+/// read-only remount silently defeats every later write. A file bind-mounted over a path under the sweep
+/// roots is reported only, since the real file underneath is hidden from all later checks.
 pub fn sweep(c: &Ctx) {
     let before = util::cleared().len();
     for root in cf::IMMUTABLE_SWEEP {

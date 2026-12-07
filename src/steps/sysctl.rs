@@ -1,7 +1,13 @@
+//! Kernel hardening via sysctl, registry step `sysctl` (after `kill_sessions`; no apt).
+//!
+//! Writes `/etc/sysctl.d/99-paranoia.conf` and `/etc/security/limits.d/99-nocore.conf` (no core dumps), loads
+//! them with `sysctl --system`, then reads every key back from `/proc/sys` because a later sysctl file
+//! may override ours. The `firewall` step waits for this one.
 use crate::{infra::cmd, ctx::Ctx};
 use std::{fs, os::unix::fs::PermissionsExt};
 
-// Leading '-' = optional key (not present on every kernel).
+/// The sysctl file content, one `key = value` per line. A leading `-` marks a key that may be absent on some
+/// kernels; it is stripped by the verification loop and tolerated by `sysctl --system` as a leading `-` in the file.
 const CONF: &str = "\
 net.ipv4.tcp_syncookies = 1
 net.ipv4.ip_forward = 0
@@ -42,6 +48,8 @@ fs.protected_regular = 2
 -kernel.apparmor_restrict_unprivileged_userns = 1
 ";
 
+/// Installs the `CONF` table, applies it and warns for every key whose live value differs (`overridden elsewhere?`)
+/// or, for non-optional keys, cannot be read. `Err` only if the conf file cannot be written.
 pub fn run(c: &Ctx) -> Result<(), String> {
     fs::write("/etc/sysctl.d/99-paranoia.conf", CONF).map_err(|e| e.to_string())?;
     let _ = fs::set_permissions("/etc/sysctl.d/99-paranoia.conf", fs::Permissions::from_mode(0o644));

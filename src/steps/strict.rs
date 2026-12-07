@@ -3,6 +3,12 @@
 use crate::{infra::cmd, config as cf, ctx::Ctx, system::pkg, infra::util};
 use std::{fs, path::Path};
 
+/// Registry step `strict` (only with `--strict`; after `purge`, uses apt). Downloads each installed critical/auth
+/// package with `apt-get download` into `c.work/strict`, unpacks it with `dpkg-deb -x` and md5-compares every
+/// file (except `etc/` and docs/man/locale) with the live system.
+///
+/// Warns on mismatch, on download or unpack failure (package unverified). Temporary files are always removed.
+/// Needs network access to the mirror; `Err` only if the work directory cannot be created.
 pub fn run(c: &Ctx) -> Result<(), String> {
     let dir = c.work.join("strict");
     let _ = fs::remove_dir_all(&dir);
