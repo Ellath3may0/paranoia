@@ -173,3 +173,19 @@ fn inspect_initrd(c: &Ctx, img: &str) {
 }
 
 pub fn boot_rebuild(c: &Ctx) { audit_boot_inputs(c); grub(c); initramfs(c); }
+
+/// After a kernel upgrade dpkg built a new initrd from the (already audited) system files. Record initrds that
+/// have no baseline yet so the next run does not rebuild everything. Skipped if there is no baseline to extend
+/// or the new image has time-stomp signs.
+pub fn adopt_new_initrds(c: &Ctx) {
+    let mut st = State::load(c);
+    if st.get("initrd-inputs").is_none() { return; }
+    let mut added = 0;
+    for i in initrds() {
+        let key = format!("initrd:{i}");
+        if st.get(&key).is_some() { continue; }
+        if !stomp_signs(&i).is_empty() { c.warn(format!("BOOT: new {i} has time-stomp signs, not added to the baseline")); continue; }
+        if let Some(h) = hash_file(&i) { st.set(key, h); added += 1; }
+    }
+    if added > 0 { c.log(&format!("baseline extended with {added} initrd(s) built by the kernel upgrade")); st.save(c); }
+}

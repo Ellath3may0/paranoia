@@ -58,7 +58,7 @@ fn pending_security() -> Vec<String> {
         .filter_map(|l| l.split_whitespace().nth(1).map(String::from)).collect()
 }
 
-fn threat(p: &str) -> bool { cf::THREAT_PREFIXES.iter().any(|t| p.starts_with(t)) }
+fn threat(p: &str) -> bool { cf::THREAT_PREFIXES.iter().any(|t| p.starts_with(t)) && !cf::UPGRADE_SKIP_PREFIXES.iter().any(|t| p.starts_with(t)) }
 
 /// Targeted security upgrade only (no full upgrade). New kernels still need a reboot.
 pub fn upgrade(c: &Ctx) -> Result<(), String> {
@@ -71,10 +71,14 @@ pub fn upgrade(c: &Ctx) -> Result<(), String> {
     }
     if tgt.is_empty() { return Ok(()); }
     c.log(&format!("targeted security upgrade: {}", tgt.join(" ")));
-    let mut a = vec!["install", "--only-upgrade"]; a.extend(tgt.iter().map(|s| s.as_str()));
+    // unsafe-io skips per-file fsyncs: a big win for kernel unpacks, and a crash here means rerunning anyway
+    let mut a = vec!["-o", "Dpkg::Options::=--force-unsafe-io", "install", "--only-upgrade"]; a.extend(tgt.iter().map(|s| s.as_str()));
     let o = pkg::apt(&a, 0);
     c.log(&o.text);
-    if o.ok { Ok(()) } else { Err("targeted upgrade failed (see main.log)".into()) }
+    if o.ok {
+        if tgt.iter().any(|p| p.starts_with("linux-image")) { crate::fresh::adopt_new_initrds(c); }
+        Ok(())
+    } else { Err("targeted upgrade failed (see main.log)".into()) }
 }
 
 /// Purge unscored remote-access packages (runs after the upgrade).
