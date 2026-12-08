@@ -15,7 +15,7 @@ use std::{fs, path::Path};
 ///
 /// Writes a modprobe config under `/run` (a tmpfs, so the block disappears on reboot and cannot brick boot)
 /// with `install <m> /bin/false` plus `blacklist`, unloads loaded modules, and then verifies with `modprobe -n -v` that
-/// no module would be loaded (see [`block_state`]); a module that is already blocked by another tool's `install` rule
+/// no module would be loaded (see `block_state`); a module that is already blocked by another tool's `install` rule
 /// passes and is only logged. Warns about modules built into the kernel (cannot be blocked), modules still
 /// loaded because in use, failed block checks, and nested KVM still enabled. It always ends with a summary
 /// warning, since this is a stopgap until a patched kernel is installed.
