@@ -16,11 +16,16 @@ All notable changes to this project are recorded here. The format follows
 - Only the kvm module that is loaded is unloaded when blocking nested virtualization.
 - A failed write of the no-core limits file, and a failed memfd re-exec, are reported as warnings.
 - Invalid `--from`, `--passwords-fd`, `--watch` and `--baseline-sha256` values are rejected with a message instead of silently becoming defaults.
+- The sysctl settings file is `/etc/sysctl.d/zz-paranoia.conf`, so it is applied after Ubuntu's `99-protect-links.conf`. Before, `fs.protected_fifos` was overridden and reported on every run. The old `99-paranoia.conf` is removed.
+- The initrd inspection accepts busybox and klibc binaries. An untouched Ubuntu 22.04 initrd had 105 of 111 binaries reported as "do not match the system", on every run.
+- The kernel module block check accepts another tool's `install` rule for the same module instead of reporting "block check FAILED", and prints what `modprobe -n -v` said when a module really is open.
+- The final report ends with one baseline fingerprint, the last one written, instead of the run printing a fingerprint to record each time the baseline was written.
 
 ### Changed
 
+- `slow:` lines are now `slow[step]:` and show the apt verb and packages instead of the fixed option prefix.
 - `SCORED_SNAP_REGEX` is now `SCORED_SNAP_NAMES` (the values were always plain substrings).
-- Unit tests grew from 22 to 40.
+- Unit tests grew from 22 to 60.
 
 ## [0.5.0] - 2026-12-07
 
