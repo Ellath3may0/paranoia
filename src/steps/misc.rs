@@ -44,7 +44,7 @@ pub fn lpe(c: &Ctx) -> Result<(), String> {
     let still: Vec<&str> = usable.iter().copied().filter(|m| now.contains(&m.to_string())).collect();
     let mut unblocked: Vec<String> = vec![];
     for m in &usable {
-        match block_state(&cmd::run("modprobe", &["-n", "-v", m]).text) {
+        match block_state(m, &cmd::run("modprobe", &["-n", "-v", m]).text) {
             Block::Ours => {}
             Block::Other(how) => c.log(&format!("KERNEL-LPE: {m} is already blocked by another install rule ({how}); ours is a backup")),
             Block::Open(why) => unblocked.push(format!("{m} (modprobe -n -v: {why})")),
@@ -73,18 +73,39 @@ enum Block {
 
 /// Classifies the output of `modprobe -n -v <module>` (a dry run that prints what it would do).
 ///
-/// kmod uses the first `install` rule it reads for a module, so a rule from another tool in `/etc/modprobe.d`
-/// (for example `install ksmbd /bin/true`) can sit in front of ours. That still blocks the module, so it is not a
-/// failure. Only an `insmod` line, or output with no `install` line at all, means the module could be loaded.
-fn block_state(out: &str) -> Block {
+/// kmod loads a module's dependencies first and then runs its `install` command, so a blocked module prints
+/// `insmod` lines for its *dependencies* followed by the `install` line:
+///
+/// ```text
+/// insmod /lib/modules/5.15.0-208-generic/kernel/crypto/af_alg.ko
+/// install /bin/false
+/// ```
+///
+/// An unblocked module prints the same `insmod` lines followed by an `insmod` of the module itself. So the
+/// module is blocked exactly when there is an `install` line. It is open when there is none, and the line shown
+/// is the `insmod` of the module itself if there is one.
+///
+/// kmod also uses the first `install` rule it reads for a module, so a rule from another tool in
+/// `/etc/modprobe.d` (for example `install ksmbd /bin/true`) can sit in front of ours. That still blocks the
+/// module, so it is reported as [`Block::Other`], not as a failure.
+fn block_state(module: &str, out: &str) -> Block {
     let lines: Vec<&str> = out.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-    if let Some(l) = lines.iter().find(|l| l.starts_with("insmod ")) { return Block::Open((*l).to_string()); }
-    match lines.iter().find_map(|l| l.strip_prefix("install ")) {
-        Some(cmd) if cmd.contains("/bin/false") => Block::Ours,
-        Some(cmd) => Block::Other(cmd.trim().to_string()),
-        None => Block::Open(lines.first().map_or("no output".to_string(), |l| (*l).to_string())),
+    if let Some(cmd) = lines.iter().find_map(|l| l.strip_prefix("install ")) {
+        return if cmd.contains("/bin/false") { Block::Ours } else { Block::Other(cmd.trim().to_string()) };
     }
+    let own = lines.iter().find(|l| l.strip_prefix("insmod ").is_some_and(|f| module_of(f) == module_key(module)));
+    Block::Open(own.or(lines.first()).map_or("no output".to_string(), |l| (*l).to_string()))
 }
+
+/// The module name a path like `/lib/modules/x/kernel/net/sctp/sctp.ko` stands for, in the form kmod compares
+/// (`-` and `_` are the same character). Compressed modules (`.ko.zst`, `.ko.xz`, `.ko.gz`) are handled too.
+fn module_of(path: &str) -> String {
+    let file = path.trim().rsplit('/').next().unwrap_or("");
+    module_key(file.split(".ko").next().unwrap_or(file))
+}
+
+/// A module name with `-` replaced by `_`, which is how kmod treats them.
+fn module_key(name: &str) -> String { name.replace('-', "_") }
 /// True if a postfix `mynetworks` value contains `0.0.0.0/0`, `::/0` or an IPv4 prefix shorter than /16,
 /// meaning almost anyone may relay mail.
 fn broad_net(s: &str) -> bool {
@@ -181,32 +202,48 @@ pub fn memory_only(c: &Ctx) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    // Real output of `modprobe -S 5.15.0-208-generic -n -v <module>` on Ubuntu 22.04, with
+    // `install <module> /bin/false` in /run/modprobe.d.
+    const ALGIF_BLOCKED: &str = "insmod /lib/modules/5.15.0-208-generic/kernel/crypto/af_alg.ko \ninstall /bin/false \n";
+    const ESP4_BLOCKED: &str = "install /bin/false \n";
+    const SCTP_BLOCKED: &str = "insmod /lib/modules/5.15.0-208-generic/kernel/lib/libcrc32c.ko \ninsmod /lib/modules/5.15.0-208-generic/kernel/net/ipv4/udp_tunnel.ko \ninsmod /lib/modules/5.15.0-208-generic/kernel/net/ipv6/ip6_udp_tunnel.ko \ninstall /bin/false \n";
+    // the same module with no rule at all: its dependencies, then the module itself
+    const RXRPC_OPEN: &str = "insmod /lib/modules/5.15.0-208-generic/kernel/net/ipv4/udp_tunnel.ko \ninsmod /lib/modules/5.15.0-208-generic/kernel/net/ipv6/ip6_udp_tunnel.ko \ninsmod /lib/modules/5.15.0-208-generic/kernel/net/rxrpc/rxrpc.ko \n";
+
     #[test]
-    fn our_rule_is_recognised() {
-        assert_eq!(block_state("install /bin/false \n"), Block::Ours);
-        assert_eq!(block_state("install /bin/false"), Block::Ours);
+    fn a_blocked_module_is_recognised_with_or_without_dependencies() {
+        assert_eq!(block_state("algif_aead", ALGIF_BLOCKED), Block::Ours);
+        assert_eq!(block_state("esp4", ESP4_BLOCKED), Block::Ours);
+        assert_eq!(block_state("sctp", SCTP_BLOCKED), Block::Ours);
     }
 
     #[test]
     fn another_tools_install_rule_still_counts_as_blocked() {
-        assert_eq!(block_state("install /bin/true \n"), Block::Other("/bin/true".into()));
-        assert_eq!(block_state("install /usr/sbin/nologin"), Block::Other("/usr/sbin/nologin".into()));
+        assert_eq!(block_state("esp4", "install /bin/true \n"), Block::Other("/bin/true".into()));
+        assert_eq!(block_state("ksmbd", "insmod /lib/a/cifs_arc4.ko\ninstall /usr/sbin/nologin"), Block::Other("/usr/sbin/nologin".into()));
     }
 
     #[test]
-    fn a_module_that_would_load_is_open() {
-        let o = "insmod /lib/modules/5.15.0-203-generic/kernel/fs/ksmbd/ksmbd.ko \n";
-        assert_eq!(block_state(o), Block::Open("insmod /lib/modules/5.15.0-203-generic/kernel/fs/ksmbd/ksmbd.ko".into()));
+    fn a_module_with_no_rule_is_open_and_the_line_shown_is_the_module_itself() {
+        assert_eq!(block_state("rxrpc", RXRPC_OPEN), Block::Open("insmod /lib/modules/5.15.0-208-generic/kernel/net/rxrpc/rxrpc.ko".into()));
     }
 
     #[test]
-    fn dependencies_that_would_load_count_as_open_even_with_an_install_line() {
-        assert!(matches!(block_state("insmod /lib/a.ko\ninstall /bin/false\n"), Block::Open(_)));
+    fn the_module_is_found_among_its_dependencies_by_name_not_position() {
+        let o = "insmod /x/rxrpc.ko\ninsmod /x/udp_tunnel.ko\n";
+        assert_eq!(block_state("udp_tunnel", o), Block::Open("insmod /x/udp_tunnel.ko".into()));
+    }
+
+    #[test]
+    fn dashes_underscores_and_compression_suffixes_do_not_matter() {
+        assert_eq!(block_state("snd-foo", "insmod /m/snd_foo.ko.zst\n"), Block::Open("insmod /m/snd_foo.ko.zst".into()));
+        assert_eq!(module_of("/lib/modules/6.1/kernel/sound/snd-foo.ko.xz"), "snd_foo");
+        assert_eq!(module_key("a-b_c"), "a_b_c");
     }
 
     #[test]
     fn unrecognised_or_empty_output_is_open_and_says_so() {
-        assert_eq!(block_state(""), Block::Open("no output".into()));
-        assert_eq!(block_state("modprobe: FATAL: Module ksmbd not found in directory /lib/modules/5.15.0\n"), Block::Open("modprobe: FATAL: Module ksmbd not found in directory /lib/modules/5.15.0".into()));
+        assert_eq!(block_state("ksmbd", ""), Block::Open("no output".into()));
+        assert_eq!(block_state("ksmbd", "modprobe: FATAL: Module ksmbd not found in directory /lib/modules/5.15.0\n"), Block::Open("modprobe: FATAL: Module ksmbd not found in directory /lib/modules/5.15.0".into()));
     }
 }
