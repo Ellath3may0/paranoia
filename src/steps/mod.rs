@@ -43,7 +43,7 @@
 //! | [`sched`] | Bootloader integrity/kernel-parameter check, and archive-then-remove of scheduled jobs (cron, at, timers). |
 //! | [`shell`] | Resets shell profiles and reinstalls shell packages; runs before preflight. |
 //! | [`strict`] | `--strict` only: downloads each critical package and compares it with the files on disk. |
-//! | [`sysctl`] | Writes `/etc/sysctl.d/99-paranoia.conf`, applies it and verifies the live values. |
+//! | [`sysctl`] | Writes `/etc/sysctl.d/zz-paranoia.conf`, applies it and verifies the live values. |
 //! | [`temp`] | Wipes `/tmp`, `/var/tmp`, `/dev/shm`, `/var/crash` and `/root/.cache`. |
 //!
 //! [`Ctx`]: crate::ctx::Ctx
