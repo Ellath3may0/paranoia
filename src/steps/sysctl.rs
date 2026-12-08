@@ -1,10 +1,19 @@
 //! Kernel hardening via sysctl, registry step `sysctl` (after `kill_sessions`; no apt).
 //!
-//! Writes `/etc/sysctl.d/99-paranoia.conf` and `/etc/security/limits.d/99-nocore.conf` (no core dumps), loads
+//! Writes `/etc/sysctl.d/zz-paranoia.conf` and `/etc/security/limits.d/99-nocore.conf` (no core dumps), loads
 //! them with `sysctl --system`, then reads every key back from `/proc/sys` because a later sysctl file
-//! may override ours. The `firewall` step waits for this one.
-use crate::{infra::cmd, ctx::Ctx};
-use std::{fs, os::unix::fs::PermissionsExt};
+//! may override ours (the file is named `zz-` so that it sorts after the distribution files and wins). The `firewall`
+//! step waits for this one.
+use crate::{infra::{cmd, util}, ctx::Ctx};
+use std::fs;
+
+/// Where the settings are written. `sysctl --system` applies the files of all sysctl directories in filename
+/// order and the last one wins, so the name must sort after every distribution file. Ubuntu's
+/// `/usr/lib/sysctl.d/99-protect-links.conf` sets `fs.protected_fifos = 1`, which a `99-paranoia.conf` would lose to.
+const CONF_FILE: &str = "/etc/sysctl.d/zz-paranoia.conf";
+
+/// The name earlier versions used. It sorted before `99-protect-links.conf`, so it is removed on every run.
+const OLD_CONF_FILE: &str = "/etc/sysctl.d/99-paranoia.conf";
 
 /// The sysctl file content, one `key = value` per line. A leading `-` marks a key that may be absent on some
 /// kernels; it is stripped by the verification loop and tolerated by `sysctl --system` as a leading `-` in the file.
@@ -51,8 +60,9 @@ fs.protected_regular = 2
 /// Installs the `CONF` table, applies it and warns for every key whose live value differs (`overridden elsewhere?`)
 /// or, for non-optional keys, cannot be read. `Err` only if the conf file cannot be written.
 pub fn run(c: &Ctx) -> Result<(), String> {
-    fs::write("/etc/sysctl.d/99-paranoia.conf", CONF).map_err(|e| e.to_string())?;
-    let _ = fs::set_permissions("/etc/sysctl.d/99-paranoia.conf", fs::Permissions::from_mode(0o644));
+    util::unlock(OLD_CONF_FILE);
+    let _ = fs::remove_file(OLD_CONF_FILE);
+    util::write_file(CONF_FILE, CONF, 0o644).map_err(|e| e.to_string())?;
     if let Err(e) = fs::write("/etc/security/limits.d/99-nocore.conf", "* hard core 0\n") { c.warn(format!("SYSCTL: could not write /etc/security/limits.d/99-nocore.conf (core dumps may stay enabled): {e}")); }
     let o = cmd::run("sysctl", &["--system"]);
     if !o.ok { c.warn("sysctl --system reported errors (see main.log)"); c.log(&o.text); }
@@ -69,4 +79,35 @@ pub fn run(c: &Ctx) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn name(p: &str) -> &str { p.rsplit('/').next().unwrap() }
+
+    #[test]
+    fn our_file_sorts_after_the_distribution_files_that_override_it() {
+        // sysctl --system applies files in filename order and the last one wins
+        for distro in ["99-protect-links.conf", "99-sysctl.conf", "50-default.conf", "10-network-security.conf"] {
+            assert!(name(CONF_FILE) > distro, "{} must sort after {distro}", name(CONF_FILE));
+        }
+    }
+
+    #[test]
+    fn the_old_name_lost_to_the_distribution_file_which_is_why_it_changed() {
+        assert!(name(OLD_CONF_FILE) < "99-protect-links.conf");
+        assert_ne!(CONF_FILE, OLD_CONF_FILE);
+    }
+
+    #[test]
+    fn both_files_live_in_etc_sysctl_d() {
+        assert!(CONF_FILE.starts_with("/etc/sysctl.d/") && OLD_CONF_FILE.starts_with("/etc/sysctl.d/"));
+    }
+
+    #[test]
+    fn the_setting_that_was_overridden_is_still_requested() {
+        assert!(CONF.lines().any(|l| l == "fs.protected_fifos = 2"));
+    }
 }
