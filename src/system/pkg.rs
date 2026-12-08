@@ -135,6 +135,22 @@ pub fn tampered(pkgs: &[String]) -> Vec<(String, Vec<String>)> {
     out
 }
 
+/// Names of the packages a simulated apt run (`apt-get -s ...`) would remove: the second word of each
+/// `Remv <name> [<version>]` line. Configuration-only (`Conf`) and install (`Inst`) lines are ignored.
+pub fn simulated_removals(sim: &str) -> Vec<String> {
+    sim.lines().filter(|l| l.starts_with("Remv ")).filter_map(|l| l.split_whitespace().nth(1).map(String::from)).collect()
+}
+
+/// Splits the packages a run would remove into `(scored, others)`.
+///
+/// `scored` holds those whose name contains any of the `scored` substrings, which must not be removed as
+/// collateral damage. `others` holds the rest. Packages in `requested` are in neither list: removing them is the
+/// point. An architecture suffix (`name:amd64`) is ignored when comparing with `requested`.
+pub fn split_collateral(removals: &[String], requested: &[String], scored: &[&str]) -> (Vec<String>, Vec<String>) {
+    let base = |p: &str| p.split(':').next().unwrap_or(p).to_string();
+    removals.iter().filter(|p| !requested.iter().any(|r| base(r) == base(p)))
+        .cloned().partition(|p| scored.iter().any(|s| p.contains(s)))
+}
 /// Serialises our own apt-get calls (held per call, not per step, so non-apt work in a step can overlap).
 ///
 /// Not re-entrant: do not call [`apt`], [`apt_quick`] or [`prepare_apt`] while holding the guard.
@@ -249,5 +265,49 @@ pub fn prepare_apt(c: &crate::ctx::Ctx) {
         act("dpkg --configure -a");
         let o = cmd::run_t("dpkg", &["--configure", "-a"], 600);
         c.log(&o.text);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // `apt-get -s purge telnet netcat-openbsd` on the test VM: ubuntu-minimal goes too because it depends on them
+    const SIM_PURGE: &str = "Reading package lists...\nThe following packages will be REMOVED:\n  netcat-openbsd* telnet* ubuntu-minimal*\n0 upgraded, 0 newly installed, 3 to remove and 75 not upgraded.\nRemv ubuntu-minimal [1.481.5]\nRemv netcat-openbsd [1.218-4ubuntu1]\nRemv telnet [0.17-44build1]\n";
+
+    fn names(v: &[&str]) -> Vec<String> { v.iter().map(|s| s.to_string()).collect() }
+
+    #[test]
+    fn simulated_removals_reads_only_remv_lines() {
+        assert_eq!(simulated_removals(SIM_PURGE), names(&["ubuntu-minimal", "netcat-openbsd", "telnet"]));
+        assert_eq!(simulated_removals("Inst foo [1] (2 x)\nConf foo (2 x)\n"), Vec::<String>::new());
+        assert_eq!(simulated_removals(""), Vec::<String>::new());
+    }
+
+    #[test]
+    fn requested_packages_are_not_collateral() {
+        let (scored, others) = split_collateral(&simulated_removals(SIM_PURGE), &names(&["telnet", "netcat-openbsd"]), &["ssh", "sssd"]);
+        assert!(scored.is_empty());
+        assert_eq!(others, names(&["ubuntu-minimal"]));
+    }
+
+    #[test]
+    fn scored_packages_are_picked_out_by_substring() {
+        let rem = names(&["telnet", "openssh-server", "libsss-idmap0", "sssd-common", "squashfs-tools"]);
+        let (scored, others) = split_collateral(&rem, &names(&["telnet"]), &["ssh", "sssd"]);
+        assert_eq!(scored, names(&["openssh-server", "sssd-common"]));
+        assert_eq!(others, names(&["libsss-idmap0", "squashfs-tools"]));
+    }
+
+    #[test]
+    fn an_architecture_suffix_does_not_hide_a_requested_package() {
+        let (scored, others) = split_collateral(&names(&["telnet:amd64"]), &names(&["telnet"]), &["ssh"]);
+        assert!(scored.is_empty() && others.is_empty());
+    }
+
+    #[test]
+    fn nothing_requested_means_everything_removed_is_collateral() {
+        let (scored, others) = split_collateral(&names(&["squashfs-tools", "dovecot-core"]), &[], &["dovecot"]);
+        assert_eq!((scored, others), (names(&["dovecot-core"]), names(&["squashfs-tools"])));
     }
 }

@@ -21,7 +21,7 @@
 //! 4. delete custom timers and linger files, mask every other timer not in [`crate::config::KEEP_TIMERS`];
 //! 5. delete the job data (the archive keeps copies);
 //! 6. purge [`crate::config::SCHED_PKGS`] unless an `apt-get -s purge` simulation shows that a package matching
-//!    [`crate::config::SCHED_SCORED`] would also be removed; on success pin them to priority -10;
+//!    [`crate::config::SCORED_PACKAGES`] would also be removed; on success pin them to priority -10;
 //! 7. lock the [`crate::config::SCHED_BINS`] binaries and warn if `crontab`/`at`/`atd`/`cron` remain executable.
 //!
 //! Rationale: scheduled jobs are the most common persistence and re-infection mechanism.
@@ -163,8 +163,7 @@ pub fn schedulers(c: &Ctx) -> Result<(), String> {
         else {
             let mut a = vec!["-s", "purge"]; a.extend(sp.iter().map(|s| s.as_str()));
             let sim = cmd::run("apt-get", &a).text;
-            let rem: Vec<String> = sim.lines().filter(|l| l.starts_with("Remv ")).filter_map(|l| l.split_whitespace().nth(1).map(String::from)).filter(|p| !sp.contains(p)).collect();
-            let (blocked, extras): (Vec<String>, Vec<String>) = rem.into_iter().partition(|p| cf::SCHED_SCORED.iter().any(|s| p.contains(s)));
+            let (blocked, extras) = pkg::split_collateral(&pkg::simulated_removals(&sim), &sp, cf::SCORED_PACKAGES);
             if !blocked.is_empty() { c.warn(format!("SCHEDULERS: purge SKIPPED, it would also remove scored/auth packages: {}. Daemons masked and binaries disabled instead.", blocked.join(" "))); }
             else {
                 let mut a = vec!["purge"]; a.extend(sp.iter().map(|s| s.as_str()));
