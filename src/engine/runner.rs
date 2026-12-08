@@ -272,6 +272,7 @@ pub fn report(ctx: &Ctx) {
     if let Ok(t) = std::fs::read_to_string(ctx.work.join("skipped_security_upgrades")) {
         if !t.trim().is_empty() { out.push_str(&format!("Security updates NOT applied (not on the threat list), apply manually if needed:\n{}\n", t.split_whitespace().collect::<Vec<_>>().join(" "))); }
     }
+    if let Some(fp) = crate::system::boot::last_fingerprint() { out.push_str(&crate::system::boot::fingerprint_section(&fp)); }
     out.push_str(&format!("Logs: {0}/main.log, {0}/verbose.log (per-step detail), report: {0}/final_report.txt (tmpfs, gone on reboot)\n", ctx.work.display()));
     print!("{out}");
     let _ = std::fs::write(ctx.work.join("final_report.txt"), &out); // in case the terminal is gone by now

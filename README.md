@@ -59,7 +59,7 @@ sudo ./paranoia [--no-apt|--report-only] [--no-passwords] [--passwords-fd=N] [--
 | `--list-phases` | Print the phases and exit. |
 | `--demo-ui` | Preview the progress display with fake 1.5 s steps. Changes nothing, needs root for `/run`. |
 | `--strict` | Verify critical packages against freshly downloaded signed `.deb` files. Needs network and apt lists. |
-| `--baseline-sha256=HEX` | Require the stored boot baseline to match a fingerprint you recorded off-box (printed in the report after each rebuild). |
+| `--baseline-sha256=HEX` | Require the stored boot baseline to match a fingerprint you recorded off-box (printed at the end of the final report, as the last one written in the run). |
 | `--watch[=SECS]` | After the run, re-check every `SECS` seconds (default 60) and print only new findings. |
 | `-h`, `--help` | Show usage. |
 
