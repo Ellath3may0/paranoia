@@ -231,7 +231,8 @@ own parent forever. Therefore:
 ## Known limits
 
 - It is only exercised on Ubuntu 22.04. 24.04 is untested. See the [roadmap](../ROADMAP.md).
-- Only the pure logic has unit tests (step-graph validation, invoking-user selection, `/dev/shm` helpers). The
+- Only the pure logic and the command runner have unit tests (step-graph validation, invoking-user selection,
+  `/dev/shm` helpers, `cmd`, argument parsing, boot-parameter stripping). The
   system-facing code is hard to test without a VM, so most steps are verified by running them on a snapshot.
   Extracting more pure logic into testable functions is on the roadmap.
 - Egress is not filtered, and the kernel LPE mitigations are temporary until reboot.

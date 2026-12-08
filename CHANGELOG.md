@@ -4,6 +4,24 @@ All notable changes to this project are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/) (while the version is below 1.0, minor releases may change behaviour).
 
+## [Unreleased]
+
+### Fixed
+
+- `run_in` writes the child's stdin from a helper thread, so a child that never reads it can no longer block past the timeout.
+- `persistence` rebuilds the ownership index first, so files from packages installed during the run are not flagged as unpackaged.
+- `/etc/resolv.conf` is replaced atomically instead of being removed first.
+- `/etc/default/grub` is only rewritten when a boot parameter was actually stripped.
+- Archived timers are matched to their service by extension only.
+- Only the kvm module that is loaded is unloaded when blocking nested virtualization.
+- A failed write of the no-core limits file, and a failed memfd re-exec, are reported as warnings.
+- Invalid `--from`, `--passwords-fd`, `--watch` and `--baseline-sha256` values are rejected with a message instead of silently becoming defaults.
+
+### Changed
+
+- `SCORED_SNAP_REGEX` is now `SCORED_SNAP_NAMES` (the values were always plain substrings).
+- Unit tests grew from 22 to 40.
+
 ## [0.5.0] - 2026-12-07
 
 ### Added
