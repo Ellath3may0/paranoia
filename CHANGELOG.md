@@ -21,10 +21,13 @@ All notable changes to this project are recorded here. The format follows
 - The kernel module block check accepts another tool's `install` rule for the same module instead of reporting "block check FAILED", and prints what `modprobe -n -v` said when a module really is open.
 - The final report ends with one baseline fingerprint, the last one written, instead of the run printing a fingerprint to record each time the baseline was written.
 
+- `purge` simulates both the package purge and `autoremove --purge` first and skips either one, with a warning, if it would also remove a scored/auth package, as `schedulers` already did. Other collateral removals (`ubuntu-minimal` goes with `telnet`) are reported. A failed simulation skips the run.
+
 ### Changed
 
 - Removed the list that was meant to skip kernel headers, `linux-modules-extra` and `linux-generic` in the security upgrade. It never took effect: upgrading `linux-image-generic` makes apt upgrade the pinned metapackages, which pulls the new headers and `modules-extra` in as dependencies (64 MB of the 148 MB download on the test VM). It also made the final report list those packages as "not applied" when they were. The 0.5.0 entry that claimed the skip is corrected.
 - `slow:` lines are now `slow[step]:` and show the apt verb and packages instead of the fixed option prefix.
+- `SCHED_SCORED` is now `SCORED_PACKAGES`, since both `purge` and `schedulers` use it.
 - `SCORED_SNAP_REGEX` is now `SCORED_SNAP_NAMES` (the values were always plain substrings).
 - Unit tests grew from 22 to 60.
 

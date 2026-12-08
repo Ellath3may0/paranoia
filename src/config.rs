@@ -127,11 +127,12 @@ pub const BOOT_PREFIXES: &[&str] = &["grub", "shim", "linux-image", "linux-modul
 /// Consumed by `steps::sched`: installed ones are removed and the whole list is written into an apt pin
 /// (`/etc/apt/preferences.d/noscheduler.pref`) so they cannot return. Generic policy.
 pub const SCHED_PKGS: &[&str] = &["cron", "cron-daemon-common", "anacron", "at", "bcron", "bcron-run", "fcron", "dcron", "cronie", "incron", "systemd-cron", "cron-apt"];
-/// Substrings of package names that must not be removed as collateral when scheduler packages are purged.
+/// Substrings of package names that must not be removed as collateral when packages are purged.
 ///
-/// Consumed by `steps::sched`: if removing a scheduler package would also remove a package containing one of
-/// these, the removal is blocked. Site-specific (scored services of one lab).
-pub const SCHED_SCORED: &[&str] = &["postfix", "dovecot", "roundcube", "ssh", "krb5", "kerberos", "sssd", "php", "apache", "nginx", "mysql", "mariadb", "postgres", "libpam", "sudo", "ldap", "nftables", "fish"];
+/// Consumed by `steps::sched` (scheduler purge) and `steps::apt` (`purge`, including its autoremove): if a
+/// simulated removal would also remove a package containing one of these, that removal is skipped and reported.
+/// Site-specific (scored services of one lab).
+pub const SCORED_PACKAGES: &[&str] = &["postfix", "dovecot", "roundcube", "ssh", "krb5", "kerberos", "sssd", "php", "apache", "nginx", "mysql", "mariadb", "postgres", "libpam", "sudo", "ldap", "nftables", "fish"];
 /// Files and directories of cron, at, anacron, incron and fcron that are archived and then deleted.
 ///
 /// Consumed by `steps::sched` (archive first, then removal). Generic.

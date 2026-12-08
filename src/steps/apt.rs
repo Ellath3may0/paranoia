@@ -127,6 +127,11 @@ pub fn upgrade(c: &Ctx) -> Result<(), String> {
 
 /// Step `purge`: purges installed packages from [`cf::PURGE_PACKAGES`] (unscored remote-access tools), then
 /// runs `apt autoremove --purge`. Runs after the upgrade. Failure to purge only warns.
+///
+/// Both runs are simulated first (`apt-get -s`). If one would also remove a package matching
+/// [`cf::SCORED_PACKAGES`] it is skipped with a warning, the same guard the `schedulers` step has. Other
+/// collateral removals (for example `ubuntu-minimal`, which depends on `telnet`) go ahead and are reported. A
+/// simulation that fails also skips the run, since nothing is known about what it would remove.
 pub fn purge(c: &Ctx) -> Result<(), String> {
     let inst: HashSet<String> = pkg::installed().into_iter().collect();
     let targets: Vec<&str> = cf::PURGE_PACKAGES.iter().copied().filter(|p| inst.contains(*p)).collect();
@@ -135,12 +140,40 @@ pub fn purge(c: &Ctx) -> Result<(), String> {
         return Ok(());
     }
     if !targets.is_empty() {
-        let mut a = vec!["purge"]; a.extend(targets.iter());
-        let o = pkg::apt(&a, 0); c.log(&o.text);
-        if !o.ok { c.warn("purge of remote-access packages failed (see main.log)"); }
+        let requested: Vec<String> = targets.iter().map(|s| s.to_string()).collect();
+        let mut sim = vec!["-s", "purge"]; sim.extend(targets.iter());
+        match collateral(&sim, &requested) {
+            Err(why) => c.warn(format!("PURGE: remote-access packages NOT purged, {why}")),
+            Ok((scored, _)) if !scored.is_empty() => c.warn(format!("PURGE: remote-access packages NOT purged, it would also remove scored/auth packages: {}", scored.join(" "))),
+            Ok((_, extras)) => {
+                let mut a = vec!["purge"]; a.extend(targets.iter());
+                let o = pkg::apt(&a, 0); c.log(&o.text);
+                if !o.ok { c.warn("purge of remote-access packages failed (see main.log)"); }
+                else if !extras.is_empty() { c.warn(format!("PURGE: also removed (they depended on the purged packages): {}", extras.join(" "))); }
+            }
+        }
     }
-    let o = pkg::apt(&["autoremove", "--purge"], 0); c.log(&o.text);
+    // autoremove can take packages a scored service pulled in automatically, so it gets the same check
+    match collateral(&["-s", "autoremove", "--purge"], &[]) {
+        Err(why) => c.warn(format!("PURGE: autoremove NOT run, {why}")),
+        Ok((scored, _)) if !scored.is_empty() => c.warn(format!("PURGE: autoremove NOT run, it would remove scored/auth packages: {}", scored.join(" "))),
+        Ok((_, extras)) => {
+            let o = pkg::apt(&["autoremove", "--purge"], 0); c.log(&o.text);
+            if !extras.is_empty() { c.log(&format!("autoremove removed: {}", extras.join(" "))); }
+        }
+    }
     Ok(())
+}
+
+/// Simulates an apt run with `apt-get <args>` and returns `(scored, others)`: the packages it would remove besides
+/// `requested`, split by [`cf::SCORED_PACKAGES`] (see [`pkg::split_collateral`]).
+///
+/// # Errors
+/// A reason string if the simulation itself failed, because then nothing is known about what would be removed.
+fn collateral(args: &[&str], requested: &[String]) -> Result<(Vec<String>, Vec<String>), String> {
+    let o = cmd::run_t("apt-get", args, 120);
+    if !o.ok { return Err(format!("the simulation `apt-get {}` failed: {}", args.join(" "), o.text.lines().last().unwrap_or("no output").trim())); }
+    Ok(pkg::split_collateral(&pkg::simulated_removals(&o.text), requested, cf::SCORED_PACKAGES))
 }
 
 #[cfg(test)]
