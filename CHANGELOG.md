@@ -31,7 +31,7 @@ All notable changes to this project are recorded here. The format follows
 - `slow:` lines are now `slow[step]:` and show the apt verb and packages instead of the fixed option prefix.
 - `SCHED_SCORED` is now `SCORED_PACKAGES`, since both `purge` and `schedulers` use it.
 - `SCORED_SNAP_REGEX` is now `SCORED_SNAP_NAMES` (the values were always plain substrings).
-- Unit tests grew from 22 to 60.
+- Unit tests grew from 22 to 72.
 
 ## [0.5.0] - 2026-12-07
 

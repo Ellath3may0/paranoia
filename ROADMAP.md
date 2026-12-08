@@ -6,7 +6,7 @@ Status of the project and what is planned. For how the code is organised, see
 ## Status
 
 The tool has been run end to end on an Ubuntu 22.04 VM (kernel 5.15). Ubuntu 24.04 has not been tested.
-There are 60 unit tests (step-graph validation, invoking-user selection, `/dev/shm` handling, command execution,
+There are 72 unit tests (step-graph validation, invoking-user selection, `/dev/shm` handling, command execution,
 argument parsing, boot-parameter stripping, initrd comparison, sysctl file ordering, module block checks). They cover the pure logic and the command runner only: nothing yet exercises the steps against a real system. Tests run on Linux, see
 [CONTRIBUTING.md](CONTRIBUTING.md#tests).
 
@@ -38,7 +38,7 @@ Roughly in priority order.
 
 ### Quality
 
-- [x] Unit tests for the step graph, `pick_user`, the `/dev/shm` helpers, `cmd`, argument parsing, `strip_params`, the initrd candidate paths, the module block check and the sysctl file name (60 tests)
+- [x] Unit tests for the step graph, `pick_user`, the `/dev/shm` helpers, `cmd`, argument parsing, `strip_params`, the initrd candidate paths, the module block check, the sysctl file name, apt simulation parsing and the upgrade target list (72 tests)
 - [x] A CI workflow (clippy and rustdoc with warnings denied, tests, musl release build). `cargo fmt --check` is deliberately not part of it, see [CONTRIBUTING.md](CONTRIBUTING.md#before-you-commit).
 - [ ] More unit tests for the remaining pure logic: `host_of`, `is_fqdn`, baseline parsing and voting, `stomp_signs`
 - [ ] A VM or container based smoke test of `--no-apt --no-passwords`
@@ -48,7 +48,6 @@ Roughly in priority order.
 - [ ] Persist the `/var/tmp` mount options across reboots. It is hardened live only today. A tmpfs would empty it, so this needs a bind plus remount entry that has been tested across a boot.
 - [ ] Extra sysctl knobs (`kexec_load_disabled`, `perf_event_paranoid`, `io_uring_disabled`, userns limits) and a post-apply verify
 - [ ] `--lock-etc` (`chattr +i /etc`), deliberately not automatic because it breaks apt and password changes
-- [ ] Optionally prefetch the security upgrade's packages with `--download-only` while earlier steps run
 
 ### Structure
 
@@ -81,5 +80,6 @@ Ideas that were considered and rejected, so they are not re-litigated without ne
 | Run `permissions` and `audit` during the apt chain | `permissions` chowns and chmods the system and strips suid bits using the final package state, and `audit` relies on its ownership fixes. The saving was at most about 10 s. |
 | Rebuild grub and initramfs after the security upgrade | A rebuild after the upgrade regenerates every initrd (about two minutes) on the critical path. The new kernel's initrd is adopted into the baseline instead. |
 | Parallelise package md5 verification further | `pkg::tampered` is already multithreaded. On a 2 vCPU VM the cost is one very large package, not a lack of threads. |
+| Prefetch the security upgrade's packages with `--download-only` | On the test VM the download was 25 s of a 234 s upgrade (148 MB at 6 MB/s). The rest is unpacking, the new kernel's initramfs (about 79 s) and service restarts, so prefetching saves almost nothing. |
 | Run the tool from the `.deb` `postinst` | dpkg holds the package lock for the whole script, so every apt step would wait on its own parent. |
 | Make the kernel LPE module blocks persistent, and add an opt-in `--no-kernel-upgrade` | The blocks stay in `/run/modprobe.d` and the targeted kernel upgrade stays the permanent fix. A new kernel is the default boot entry, so after a reboot the blocks are redundant. Persisting them would need an initramfs-hash exception (`/etc/modprobe.d` is a hashed input) and a way to remove them once the kernel is patched. They also cannot cover `tun` (built in), GhostLock, `ksmbd` (check failing) or unknown bugs. Revisit only if the kernel step is measured to dominate a time-limited run. |
