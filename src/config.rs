@@ -106,19 +106,17 @@ pub const REMOTE_BINS: &[&str] = &["nc", "ncat", "netcat", "socat", "telnet", "t
 pub const SCORED_SNAP_NAMES: &[&str] = &["postfix", "dovecot", "roundcube", "ssh", "krb5", "kerberos", "sssd", "php", "apache", "nginx", "mysql", "mariadb", "postgres"];
 /// Packages worth a targeted security upgrade (prefix match). Other pending -security updates are only listed.
 ///
-/// Consumed by `steps::apt` (`threat`), minus [`UPGRADE_SKIP_PREFIXES`]. Generic policy, though the web/mail
-/// entries reflect one lab's services.
+/// Consumed by `steps::apt` (`threat`). Generic policy, though the web/mail entries reflect one lab's services.
+///
+/// The kernel metapackages (`linux-generic`, `linux-headers-generic`) are on the list on purpose: upgrading
+/// `linux-image-generic` makes apt upgrade them anyway (they pin its version), and that pulls in the new kernel's
+/// headers and `linux-modules-extra` as dependencies, so they cannot usefully be left out.
 pub const THREAT_PREFIXES: &[&str] = &["linux-image", "linux-modules", "linux-headers", "linux-generic", "openssh", "openssl", "libssl", "sudo",
     "polkit", "pkexec", "libpolkit", "policykit", "libc6", "libc-bin", "systemd", "libsystemd", "udev", "libudev", "dbus", "libpam", "libnss",
     "libldap", "libsasl2", "libkrb5", "krb5", "libgssapi", "sssd", "postfix", "dovecot", "php", "libapache2-mod-php", "apache2", "nginx",
     "roundcube", "mariadb", "mysql", "libsqlite", "sqlite", "libcurl", "curl", "libxml2", "libexpat", "zlib1g", "libgnutls", "gnutls",
     "libgcrypt", "gnupg", "bash", "util-linux", "mount", "libmount", "login", "passwd", "libcap", "libseccomp", "git", "python3", "perl",
     "libperl", "vim", "tar", "cpio", "needrestart", "grub", "shim", "ca-certificates", "apt", "libapt"];
-/// Matched by THREAT_PREFIXES but not worth upgrading here: thousands of files and extra initramfs/grub triggers,
-/// and the fixes are in the kernel image and its modules. They are still listed in skipped_security_upgrades.
-///
-/// Consumed by `steps::apt` (`threat`). Generic.
-pub const UPGRADE_SKIP_PREFIXES: &[&str] = &["linux-headers", "linux-modules-extra", "linux-generic"];
 /// Package-name prefixes of boot-chain packages (bootloader, shim, kernel).
 ///
 /// Consumed by `steps::sched` (`boot_pkgs`), which selects the installed boot packages it works on and

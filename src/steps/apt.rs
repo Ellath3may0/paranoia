@@ -93,9 +93,8 @@ fn pending_security() -> Vec<String> {
         .filter_map(|l| l.split_whitespace().nth(1).map(String::from)).collect()
 }
 
-/// True if a package is one of the upgrade targets: it matches [`cf::THREAT_PREFIXES`] and is not excluded by
-/// [`cf::UPGRADE_SKIP_PREFIXES`].
-fn threat(p: &str) -> bool { cf::THREAT_PREFIXES.iter().any(|t| p.starts_with(t)) && !cf::UPGRADE_SKIP_PREFIXES.iter().any(|t| p.starts_with(t)) }
+/// True if a package is one of the upgrade targets: it matches [`cf::THREAT_PREFIXES`].
+fn threat(p: &str) -> bool { cf::THREAT_PREFIXES.iter().any(|t| p.starts_with(t)) }
 
 /// Step `upgrade`: targeted security upgrade only (no full upgrade). New kernels still need a reboot.
 ///
@@ -142,4 +141,22 @@ pub fn purge(c: &Ctx) -> Result<(), String> {
     }
     let o = pkg::apt(&["autoremove", "--purge"], 0); c.log(&o.text);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kernel_packages_are_all_targets_because_the_metapackages_pull_them_in_anyway() {
+        for p in ["linux-image-5.15.0-208-generic", "linux-modules-5.15.0-208-generic", "linux-image-generic", "linux-generic", "linux-headers-generic", "linux-headers-5.15.0-208"] {
+            assert!(threat(p), "{p}");
+        }
+    }
+
+    #[test]
+    fn ordinary_security_updates_are_targets_only_when_on_the_threat_list() {
+        for p in ["openssl", "libssl3", "sudo", "sssd-common", "apache2-bin", "python3.10"] { assert!(threat(p), "{p}"); }
+        for p in ["htop", "libreoffice-core", "fonts-dejavu-core", "tzdata"] { assert!(!threat(p), "{p}"); }
+    }
 }

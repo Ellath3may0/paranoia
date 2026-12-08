@@ -23,6 +23,7 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- Removed the list that was meant to skip kernel headers, `linux-modules-extra` and `linux-generic` in the security upgrade. It never took effect: upgrading `linux-image-generic` makes apt upgrade the pinned metapackages, which pulls the new headers and `modules-extra` in as dependencies (64 MB of the 148 MB download on the test VM). It also made the final report list those packages as "not applied" when they were. The 0.5.0 entry that claimed the skip is corrected.
 - `slow:` lines are now `slow[step]:` and show the apt verb and packages instead of the fixed option prefix.
 - `SCORED_SNAP_REGEX` is now `SCORED_SNAP_NAMES` (the values were always plain substrings).
 - Unit tests grew from 22 to 60.
@@ -40,7 +41,7 @@ All notable changes to this project are recorded here. The format follows
 
 - Restructured into a library plus a thin binary, with modules grouped into layers (`cli`, `engine`, `steps`, `system`, `infra`, `process`).
 - Apt calls are serialised per call instead of per step, so `bootloader` overlaps the `fish`, `snap`, `schedulers` chain, and `upgrade` waits for both.
-- The targeted security upgrade skips kernel headers, `linux-modules-extra` and the `linux-generic` metapackage, uses `--force-unsafe-io`, and adds the new kernel's initrd to the stored baseline.
+- The targeted security upgrade uses `--force-unsafe-io` and adds the new kernel's initrd to the stored baseline.
 - When `grub.cfg` differs, the freshly generated file is installed instead of running `update-grub` again. Grub and initramfs work run concurrently.
 - Timers and scheduler units are disabled and masked in batched `systemctl` calls.
 - `packagekit` and `unattended-upgrades` are runtime-masked once instead of stopped before every apt step.
