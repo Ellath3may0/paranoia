@@ -34,8 +34,10 @@
 //! - Any failure to establish trust leads to an empty baseline, which is the safe direction: more
 //!   rebuilding, never less.
 //!
-//! [`State::save`] prints the sha256 fingerprint of what it wrote; the operator should record it off the
-//! machine and pass it next time as `--baseline-sha256`.
+//! [`State::save`] records the sha256 fingerprint of what it wrote. The baseline can be written more than once
+//! in a run (by the bootloader step and again after a kernel upgrade), so the final report prints only the last
+//! fingerprint ([`last_fingerprint`]); the operator should record that one off the machine and pass it next time
+//! as `--baseline-sha256`.
 //!
 //! # Limits of trust
 //!
@@ -46,7 +48,7 @@
 //! offline pin defeats that. Stomp signs catch forged timestamps on files we generated; they cannot prove
 //! a file is clean.
 use crate::{infra::cmd, config as cf, ctx::Ctx, system::pkg, steps::persist, infra::util};
-use std::{collections::BTreeMap, fs, os::unix::fs::MetadataExt, time::{SystemTime, UNIX_EPOCH}};
+use std::{collections::BTreeMap, fs, os::unix::fs::MetadataExt, sync::Mutex, time::{SystemTime, UNIX_EPOCH}};
 
 /// `key<TAB>hash` baseline written after a successful rebuild, kept in several places. On load the copies are
 /// cross-checked (and matched to --baseline-sha256 if given); disagreement means no baseline, so we rebuild.
@@ -98,11 +100,28 @@ impl State {
             if util::write_file(p, &t, 0o600).is_ok() { util::chattr(p, true); ok += 1; }
         }
         let fp = pkg::sha256_bytes(t.as_bytes());
-        c.warn(format!("BASELINE: wrote {ok}/{} copies. Record this fingerprint OFF this machine: {fp}  (verify next run with --baseline-sha256={fp})", cf::BASELINE_COPIES.len()));
+        record_fingerprint(&fp);
+        c.warn(format!("BASELINE: wrote {ok}/{} copies (fingerprint {fp}). The baseline can be written more than once in a run; the final report repeats the last fingerprint, which is the one to record off this machine.", cf::BASELINE_COPIES.len()));
     }
 }
 
 /// sha256 of a file's content, or `None` if unreadable (see [`pkg::sha256_file`]).
+/// Fingerprint of the baseline as last written by [`State::save`] in this process.
+static LAST_FINGERPRINT: Mutex<Option<String>> = Mutex::new(None);
+
+/// Remembers `fp` as the current baseline fingerprint, replacing any earlier one.
+fn record_fingerprint(fp: &str) { *LAST_FINGERPRINT.lock().unwrap_or_else(|e| e.into_inner()) = Some(fp.to_string()); }
+
+/// The fingerprint of the baseline as it stands now: the one written last, or `None` if no baseline was written
+/// in this run. The baseline is rewritten by the bootloader step and again after a kernel upgrade, so only this
+/// final value is worth recording off the machine.
+pub fn last_fingerprint() -> Option<String> { LAST_FINGERPRINT.lock().unwrap_or_else(|e| e.into_inner()).clone() }
+
+/// The final-report section telling the operator which fingerprint to record and how to use it.
+pub fn fingerprint_section(fp: &str) -> String {
+    format!("--- baseline fingerprint (record it OFF this machine) ---\n{fp}\nCheck it next run with: --baseline-sha256={fp}\n")
+}
+
 fn hash_file(p: &str) -> Option<String> { pkg::sha256_file(p) }
 
 /// One hash over (relative path, content hash) of every file under the given paths.
@@ -326,6 +345,20 @@ pub fn adopt_new_initrds(c: &Ctx) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_last_recorded_fingerprint_wins() {
+        record_fingerprint("aaa");
+        record_fingerprint("bbb");
+        assert_eq!(last_fingerprint().as_deref(), Some("bbb"));
+    }
+
+    #[test]
+    fn the_report_section_names_the_flag_to_use_next_run() {
+        let s = fingerprint_section("abc123");
+        assert!(s.contains("abc123") && s.contains("--baseline-sha256=abc123") && s.contains("OFF this machine"), "{s}");
+        assert!(s.starts_with("---") && s.ends_with('\n'));
+    }
 
     #[test]
     fn binaries_may_come_from_busybox_and_klibc() {
