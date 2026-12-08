@@ -255,7 +255,7 @@ pub fn audit_boot_inputs(c: &Ctx) { for d in cf::BOOT_INPUT_DIRS { persist::unpa
 /// System files an initrd entry may legitimately have been copied from, or `None` for entries that are not
 /// checked. `rel` is the path inside the unpacked initrd, without a leading `/`.
 ///
-/// Binaries have four sources, because Ubuntu's initramfs is built from more than the same-named system file:
+/// Binaries have five sources, because Ubuntu's initramfs is built from more than the same-named system file:
 /// the file at the same path, the copy in `/usr/lib/initramfs-tools/bin`, the `busybox` binary (every busybox
 /// applet such as `cat`, `ash` or `[` is a copy of it), and klibc (`dd`, `dmesg`, `fstype`, `ipconfig`,
 /// `losetup`, ...) under `/usr/lib/klibc/bin`. Without the last two, an untouched Ubuntu 22.04 initrd had 105 of
@@ -265,7 +265,7 @@ fn initrd_candidates(rel: &str) -> Option<Vec<String>> {
     if rel == "init" || rel.starts_with("scripts/") {
         Some(["/usr/share/initramfs-tools", "/usr/lib/initramfs-tools", "/etc/initramfs-tools"].iter().map(|b| format!("{b}/{rel}")).collect())
     } else if INITRD_BIN_DIRS.iter().any(|p| rel.starts_with(p)) {
-        Some(vec![format!("/{rel}"), format!("/usr/lib/initramfs-tools/bin/{name}"), "/usr/lib/initramfs-tools/bin/busybox".into(), format!("/usr/lib/klibc/bin/{name}")])
+        Some(vec![format!("/{rel}"), format!("/usr/lib/initramfs-tools/bin/{name}"), "/usr/lib/initramfs-tools/bin/busybox".into(), format!("/usr/lib/klibc/bin/{name}"), format!("/usr/share/cryptsetup/initramfs/bin/{name}")])
     } else if rel.starts_with("usr/lib/") || rel.starts_with("lib/") {
         Some(vec![format!("/{rel}")])
     } else { None }
@@ -370,9 +370,15 @@ mod tests {
     }
 
     #[test]
+    fn cryptroot_unlock_comes_from_the_cryptsetup_initramfs_directory() {
+        let c = initrd_candidates("usr/bin/cryptroot-unlock").unwrap();
+        assert!(c.contains(&"/usr/share/cryptsetup/initramfs/bin/cryptroot-unlock".to_string()), "{c:?}");
+    }
+
+    #[test]
     fn every_executable_directory_gets_the_binary_candidates() {
         for rel in ["usr/bin/dd", "usr/sbin/x", "bin/sh", "sbin/modprobe"] {
-            assert_eq!(initrd_candidates(rel).unwrap().len(), 4, "{rel}");
+            assert_eq!(initrd_candidates(rel).unwrap().len(), 5, "{rel}");
         }
     }
 
