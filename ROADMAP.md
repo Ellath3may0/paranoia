@@ -46,7 +46,6 @@ Roughly in priority order.
 ### Behaviour
 
 - [ ] Persist the `/var/tmp` mount options across reboots. It is hardened live only today. A tmpfs would empty it, so this needs a bind plus remount entry that has been tested across a boot.
-- [ ] Persistent (non-temporary) kernel module blocking option
 - [ ] Extra sysctl knobs (`kexec_load_disabled`, `perf_event_paranoid`, `io_uring_disabled`, userns limits) and a post-apply verify
 - [ ] `--lock-etc` (`chattr +i /etc`), deliberately not automatic because it breaks apt and password changes
 - [ ] Optionally prefetch the security upgrade's packages with `--download-only` while earlier steps run
@@ -83,3 +82,4 @@ Ideas that were considered and rejected, so they are not re-litigated without ne
 | Rebuild grub and initramfs after the security upgrade | A rebuild after the upgrade regenerates every initrd (about two minutes) on the critical path. The new kernel's initrd is adopted into the baseline instead. |
 | Parallelise package md5 verification further | `pkg::tampered` is already multithreaded. On a 2 vCPU VM the cost is one very large package, not a lack of threads. |
 | Run the tool from the `.deb` `postinst` | dpkg holds the package lock for the whole script, so every apt step would wait on its own parent. |
+| Make the kernel LPE module blocks persistent, and add an opt-in `--no-kernel-upgrade` | The blocks stay in `/run/modprobe.d` and the targeted kernel upgrade stays the permanent fix. A new kernel is the default boot entry, so after a reboot the blocks are redundant. Persisting them would need an initramfs-hash exception (`/etc/modprobe.d` is a hashed input) and a way to remove them once the kernel is patched. They also cannot cover `tun` (built in), GhostLock, `ksmbd` (check failing) or unknown bugs. Revisit only if the kernel step is measured to dominate a time-limited run. |
