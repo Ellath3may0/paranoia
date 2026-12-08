@@ -169,7 +169,7 @@ pub fn apt(args: &[&str], secs: u64) -> cmd::Out {
     let secs = if secs > 0 { secs } else if args.first() == Some(&"update") { 240 } else { 1800 };
     let mut a: Vec<&str> = crate::config::APT_OPTS.to_vec();
     a.extend(args);
-    cmd::run_t("apt-get", &a, secs)
+    without_own_mask_noise(cmd::run_t("apt-get", &a, secs))
 }
 
 /// Short-leash apt-get for early steps: 90 s lock wait, no pty, caller supplies the total cap.
@@ -182,9 +182,22 @@ pub fn apt_quick(args: &[&str], secs: u64) -> cmd::Out {
     let mut a = vec!["-y", "-o", "Dpkg::Options::=--force-confnew", "-o", "DPkg::Lock::Timeout=90", "-o", "Dpkg::Use-Pty=0",
         "-o", "Acquire::Retries=0", "-o", "Acquire::http::Timeout=15", "-o", "Acquire::https::Timeout=15"];
     a.extend(args);
-    cmd::run_t("apt-get", &a, secs)
+    without_own_mask_noise(cmd::run_t("apt-get", &a, secs))
 }
 
+/// Drops the one error line that apt prints because [`prepare_apt`] masks `packagekit.service` for the run.
+///
+/// apt's PackageKit hook (`/etc/apt/apt.conf.d/20packagekit`) asks D-Bus to activate PackageKit after every dpkg
+/// run. The mask makes that fail with `GDBus.Error:org.freedesktop.systemd1.UnitMasked: Unit packagekit.service is
+/// masked.`, which is the intended outcome (PackageKit must not start and take the dpkg lock) but reads like a
+/// failure in the logs. Only a line naming both the `UnitMasked` error and `packagekit.service` is removed; every
+/// other line, including other masked-unit errors, is kept exactly.
+pub fn strip_mask_noise(text: &str) -> String {
+    text.split_inclusive('\n').filter(|l| !(l.contains("GDBus.Error:org.freedesktop.systemd1.UnitMasked") && l.contains("packagekit.service"))).collect()
+}
+
+/// `o` with [`strip_mask_noise`] applied to its text.
+fn without_own_mask_noise(mut o: cmd::Out) -> cmd::Out { o.text = strip_mask_noise(&o.text); o }
 
 /// When the last successful `apt-get update` of this run finished (monotonic clock).
 static LAST_UPDATE: Mutex<Option<Instant>> = Mutex::new(None);
@@ -310,4 +323,22 @@ mod tests {
         let (scored, others) = split_collateral(&names(&["squashfs-tools", "dovecot-core"]), &[], &["dovecot"]);
         assert_eq!((scored, others), (names(&["dovecot-core"]), names(&["squashfs-tools"])));
     }
-}
+
+    #[test]
+    fn our_own_packagekit_mask_error_is_dropped() {
+        let before = "packages have been installed but needrestart is suspended\nError: GDBus.Error:org.freedesktop.systemd1.UnitMasked: Unit packagekit.service is masked.\n\nReading package lists...\n";
+        assert_eq!(strip_mask_noise(before), "packages have been installed but needrestart is suspended\n\nReading package lists...\n");
+    }
+
+    #[test]
+    fn other_errors_and_other_masked_units_are_kept() {
+        let t = "Error: GDBus.Error:org.freedesktop.systemd1.UnitMasked: Unit nftables.service is masked.\nE: dpkg was interrupted\nFailed to restart packagekit.service: Unit is masked\n";
+        assert_eq!(strip_mask_noise(t), t);
+    }
+
+    #[test]
+    fn text_without_the_noise_is_unchanged_including_a_missing_final_newline() {
+        assert_eq!(strip_mask_noise("a\nb"), "a\nb");
+        assert_eq!(strip_mask_noise(""), "");
+        assert_eq!(strip_mask_noise("Error: GDBus.Error:org.freedesktop.systemd1.UnitMasked: Unit packagekit.service is masked."), "");
+    }}
