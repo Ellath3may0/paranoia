@@ -11,7 +11,11 @@ use crate::{infra::cmd, ctx::Ctx, infra::util};
 fn mounted(p: &str) -> bool { util::read("/proc/mounts").lines().any(|l| l.split_whitespace().nth(1) == Some(p)) }
 
 /// Step `mounts`: remounts `/dev/shm`, `/tmp` and `/var/tmp` `noexec,nosuid,nodev` and `/proc` `hidepid=2`,
-/// then adds fstab entries so it survives a reboot.
+/// then adds fstab entries for `/dev/shm`, `/tmp` and `/proc` so those survive a reboot.
+///
+/// `/var/tmp` is hardened for the running system only: it has no fstab line, because it must keep its contents
+/// across reboots (a tmpfs would empty it) and a persistent bind mount with options needs two entries that
+/// have not been tested across a boot. It is on the roadmap.
 ///
 /// A directory that is not a mountpoint is first bind-mounted onto itself so options can be applied without
 /// a separate filesystem. Failures only warn. The fstab change turns `/tmp` into a tmpfs at next boot, which
