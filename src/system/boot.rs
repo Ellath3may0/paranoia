@@ -233,6 +233,28 @@ fn install_grub_cfg(src: &str, dst: &str) -> bool {
 /// reported through the context.
 pub fn audit_boot_inputs(c: &Ctx) { for d in cf::BOOT_INPUT_DIRS { persist::unpackaged(c, d, "boot-input", &[]); } }
 
+/// System files an initrd entry may legitimately have been copied from, or `None` for entries that are not
+/// checked. `rel` is the path inside the unpacked initrd, without a leading `/`.
+///
+/// Binaries have four sources, because Ubuntu's initramfs is built from more than the same-named system file:
+/// the file at the same path, the copy in `/usr/lib/initramfs-tools/bin`, the `busybox` binary (every busybox
+/// applet such as `cat`, `ash` or `[` is a copy of it), and klibc (`dd`, `dmesg`, `fstype`, `ipconfig`,
+/// `losetup`, ...) under `/usr/lib/klibc/bin`. Without the last two, an untouched Ubuntu 22.04 initrd had 105 of
+/// its 111 binaries reported as tampered.
+fn initrd_candidates(rel: &str) -> Option<Vec<String>> {
+    let name = rel.rsplit('/').next().unwrap_or("");
+    if rel == "init" || rel.starts_with("scripts/") {
+        Some(["/usr/share/initramfs-tools", "/usr/lib/initramfs-tools", "/etc/initramfs-tools"].iter().map(|b| format!("{b}/{rel}")).collect())
+    } else if INITRD_BIN_DIRS.iter().any(|p| rel.starts_with(p)) {
+        Some(vec![format!("/{rel}"), format!("/usr/lib/initramfs-tools/bin/{name}"), "/usr/lib/initramfs-tools/bin/busybox".into(), format!("/usr/lib/klibc/bin/{name}")])
+    } else if rel.starts_with("usr/lib/") || rel.starts_with("lib/") {
+        Some(vec![format!("/{rel}")])
+    } else { None }
+}
+
+/// Directories inside an initrd whose files are executables (checked against [`initrd_candidates`]).
+const INITRD_BIN_DIRS: [&str; 4] = ["usr/bin/", "usr/sbin/", "bin/", "sbin/"];
+
 /// Unpack an existing initrd and compare its files with the system files they should have been copied from.
 ///
 /// Uses `unmkinitramfs` into `initrd_x` in the work directory (removed afterwards); silently returns if the
@@ -247,22 +269,16 @@ fn inspect_initrd(c: &Ctx, img: &str) {
     if fs::create_dir_all(&dir).is_err() { return; }
     let d = dir.to_string_lossy().into_owned();
     if !cmd::run_t("unmkinitramfs", &[img, &d], 180).ok { c.warn(format!("BOOT: could not unpack {img} to inspect it (corrupt or tampered)")); let _ = fs::remove_dir_all(&dir); return; }
-    let bins = ["usr/bin/", "usr/sbin/", "bin/", "sbin/"];
     let mut bad: Vec<String> = vec![];
     for f in util::walk(&d) {
         if !fs::symlink_metadata(&f).is_ok_and(|m| m.is_file()) { continue; }
         let rel = f.strip_prefix(&dir).unwrap().to_string_lossy().into_owned();
         let rel = match rel.split_once('/') { Some(("early" | "early2", _)) => continue, Some(("main", r)) => r.to_string(), _ => rel.clone() };
         if rel.ends_with("/ORDER") || ["conf/", "etc/", "var/", "run/"].iter().any(|p| rel.starts_with(p)) || rel.contains("lib/modules/") { continue; }
-        let name = rel.rsplit('/').next().unwrap_or("").to_string();
-        let cands: Vec<String> = if rel == "init" || rel.starts_with("scripts/") {
-            ["/usr/share/initramfs-tools", "/usr/lib/initramfs-tools", "/etc/initramfs-tools"].iter().map(|b| format!("{b}/{rel}")).collect()
-        } else if bins.iter().any(|p| rel.starts_with(p)) {
-            vec![format!("/{rel}"), format!("/usr/lib/initramfs-tools/bin/{name}")]
-        } else if rel.starts_with("usr/lib/") || rel.starts_with("lib/") { vec![format!("/{rel}")] } else { continue };
+        let Some(cands) = initrd_candidates(&rel) else { continue };
         let h = hash_file(&f.to_string_lossy());
         let existing: Vec<&String> = cands.iter().filter(|p| fs::metadata(p).is_ok()).collect();
-        if existing.is_empty() { if bins.iter().any(|p| rel.starts_with(p)) { bad.push(format!("{rel} (only in initrd)")); } }
+        if existing.is_empty() { if INITRD_BIN_DIRS.iter().any(|p| rel.starts_with(p)) { bad.push(format!("{rel} (only in initrd)")); } }
         else if !existing.iter().any(|p| hash_file(p) == h) { bad.push(format!("{rel} (differs)")); }
     }
     let _ = fs::remove_dir_all(&dir);
@@ -305,4 +321,45 @@ pub fn adopt_new_initrds(c: &Ctx) {
         if let Some(h) = hash_file(&i) { st.set(key, h); added += 1; }
     }
     if added > 0 { c.log(&format!("baseline extended with {added} initrd(s) built by the kernel upgrade")); st.save(c); }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn binaries_may_come_from_busybox_and_klibc() {
+        let c = initrd_candidates("usr/bin/cat").unwrap();
+        assert_eq!(c[0], "/usr/bin/cat");
+        assert!(c.contains(&"/usr/lib/initramfs-tools/bin/busybox".to_string()), "{c:?}");
+        assert!(c.contains(&"/usr/lib/klibc/bin/cat".to_string()), "{c:?}");
+        assert!(c.contains(&"/usr/lib/initramfs-tools/bin/cat".to_string()), "{c:?}");
+    }
+
+    #[test]
+    fn every_executable_directory_gets_the_binary_candidates() {
+        for rel in ["usr/bin/dd", "usr/sbin/x", "bin/sh", "sbin/modprobe"] {
+            assert_eq!(initrd_candidates(rel).unwrap().len(), 4, "{rel}");
+        }
+    }
+
+    #[test]
+    fn init_and_scripts_come_from_the_initramfs_tools_trees() {
+        let c = initrd_candidates("scripts/local-top/x").unwrap();
+        assert_eq!(c, ["/usr/share/initramfs-tools/scripts/local-top/x", "/usr/lib/initramfs-tools/scripts/local-top/x", "/etc/initramfs-tools/scripts/local-top/x"]);
+        assert_eq!(initrd_candidates("init").unwrap().len(), 3);
+    }
+
+    #[test]
+    fn libraries_must_match_the_same_system_path() {
+        assert_eq!(initrd_candidates("usr/lib/x86_64-linux-gnu/libc.so.6").unwrap(), ["/usr/lib/x86_64-linux-gnu/libc.so.6"]);
+        assert_eq!(initrd_candidates("lib/klibc-abc.so").unwrap(), ["/lib/klibc-abc.so"]);
+    }
+
+    #[test]
+    fn other_entries_are_not_checked() {
+        for rel in ["conf/initramfs.conf", "kernel/x86/microcode/GenuineIntel.bin", "etc/fstab", "var/lib/x"] {
+            assert!(initrd_candidates(rel).is_none(), "{rel}");
+        }
+    }
 }
