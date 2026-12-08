@@ -101,9 +101,9 @@ pub const REMOTE_BINS: &[&str] = &["nc", "ncat", "netcat", "socat", "telnet", "t
 /// Substrings that mark a snap as a scored service; matching snaps are migrated to apt packages.
 ///
 /// Consumed by `steps::apt` (snap removal step): a matching snap with an apt candidate is installed from
-/// apt, otherwise snapd is kept. Matched with `contains`. Despite the name these are plain
-/// substrings, not regular expressions. Site-specific (the scored service list of one lab).
-pub const SCORED_SNAP_REGEX: &[&str] = &["postfix", "dovecot", "roundcube", "ssh", "krb5", "kerberos", "sssd", "php", "apache", "nginx", "mysql", "mariadb", "postgres"];
+/// apt, otherwise snapd is kept. Matched with `contains`, so these are plain substrings
+/// (not regular expressions). Site-specific (the scored service list of one lab).
+pub const SCORED_SNAP_NAMES: &[&str] = &["postfix", "dovecot", "roundcube", "ssh", "krb5", "kerberos", "sssd", "php", "apache", "nginx", "mysql", "mariadb", "postgres"];
 /// Packages worth a targeted security upgrade (prefix match). Other pending -security updates are only listed.
 ///
 /// Consumed by `steps::apt` (`threat`), minus [`UPGRADE_SKIP_PREFIXES`]. Generic policy, though the web/mail

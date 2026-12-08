@@ -53,7 +53,7 @@ fs.protected_regular = 2
 pub fn run(c: &Ctx) -> Result<(), String> {
     fs::write("/etc/sysctl.d/99-paranoia.conf", CONF).map_err(|e| e.to_string())?;
     let _ = fs::set_permissions("/etc/sysctl.d/99-paranoia.conf", fs::Permissions::from_mode(0o644));
-    let _ = fs::write("/etc/security/limits.d/99-nocore.conf", "* hard core 0\n");
+    if let Err(e) = fs::write("/etc/security/limits.d/99-nocore.conf", "* hard core 0\n") { c.warn(format!("SYSCTL: could not write /etc/security/limits.d/99-nocore.conf (core dumps may stay enabled): {e}")); }
     let o = cmd::run("sysctl", &["--system"]);
     if !o.ok { c.warn("sysctl --system reported errors (see main.log)"); c.log(&o.text); }
     // Weakness 15: verify the live values, later files may override ours.

@@ -136,7 +136,7 @@ fn kernel_modules(c: &Ctx) {
 /// Informational only: warns with the count of loaded eBPF programs when `bpftool` exists. Never gates.
 fn ebpf(c: &Ctx) {
     if cmd::find("bpftool").is_none() { return; }
-    let n = cmd::run("bpftool", &["prog", "show"]).text.lines().filter(|l| l.chars().next().map_or(false, |x| x.is_ascii_digit())).count();
+    let n = cmd::run("bpftool", &["prog", "show"]).text.lines().filter(|l| l.chars().next().is_some_and(|x| x.is_ascii_digit())).count();
     if n > 0 { c.warn(format!("PREFLIGHT info: {n} eBPF programs loaded (systemd loads some), review with: bpftool prog show")); }
 }
 

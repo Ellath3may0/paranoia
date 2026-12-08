@@ -22,8 +22,10 @@ pub fn unpackaged(c: &Ctx, dir: &str, tag: &str, grep: &[&str]) {
     }
 }
 
-/// Runs the whole persistence sweep; always `Ok`. Report-only.
+/// Runs the whole persistence sweep; always `Ok`. Report-only. Rebuilds the ownership index first, because
+/// packages installed earlier in the run would otherwise look unpackaged.
 pub fn run(c: &Ctx) -> Result<(), String> {
+    c.reindex(); // packages installed earlier in this run (fish, nftables, ...) must count as owned, or their files are flagged
     for d in ["/etc/systemd/system", "/run/systemd/system", "/usr/local/lib/systemd/system", "/etc/systemd/user", "/etc/systemd/network"] { unpackaged(c, d, "systemd", &["Exec"]); }
     unpackaged(c, "/etc/ld.so.conf.d", "ld", &[]);
     if Path::new("/etc/ld.so.conf").exists() && !c.is_owned("/etc/ld.so.conf") { c.warn("PERSIST[ld]: unpackaged /etc/ld.so.conf"); }

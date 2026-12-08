@@ -1,0 +1,2 @@
+# Store and check out LF everywhere. The shell scripts run on Linux, and mixed endings only add noise to diffs.
+* text=auto eol=lf

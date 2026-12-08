@@ -39,6 +39,8 @@ pub fn run(mut o: Options) {
         Err(e) => { eprintln!("cannot create work dir: {e}"); exit(1); }
     };
     vlog::init(&ctx.work.join("verbose.log"), o.verbose);
+    // reexec only returns when it failed, and we then carry on from the disk copy
+    if !process::memfd::active() { ctx.warn("PROCESS: could not re-execute from an in-memory copy, running from the on-disk binary. A package reinstall or tampering during the run could affect it."); }
     if o.no_pkg { println!("NOTICE: --no-apt: NO package changes will be made. Repairs needing apt are only logged (REPORT-ONLY lines in the final report)."); }
     else { println!("NOTICE: apt-get runs in several steps (reinstalls, snap removal, targeted security upgrade). Steps may pause for the dpkg lock. Do not interrupt."); }
     println!("If this terminal drops the run continues (SIGHUP ignored). Reattach with: tail -f {}/main.log\n", ctx.work.display());

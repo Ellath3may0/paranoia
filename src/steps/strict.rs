@@ -21,7 +21,7 @@ pub fn run(c: &Ctx) -> Result<(), String> {
         let spec = format!("{p}={ver}");
         let dl = cmd::run_cwd("apt-get", &["-o", "APT::Sandbox::User=root", "download", &spec], &d, 120);
         if !dl.ok { c.warn(format!("STRICT: cannot download {spec} ({arch}), not verified")); continue; }
-        let deb = util::files_in(&d).into_iter().find(|f| f.to_string_lossy().contains(&format!("/{p}_")) && f.extension().map_or(false, |e| e == "deb"));
+        let deb = util::files_in(&d).into_iter().find(|f| f.to_string_lossy().contains(&format!("/{p}_")) && f.extension().is_some_and(|e| e == "deb"));
         let Some(deb) = deb else { continue };
         let out = dir.join(format!("x_{p}"));
         let _ = fs::create_dir_all(&out);

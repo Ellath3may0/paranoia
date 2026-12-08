@@ -1,5 +1,7 @@
 # paranoia
 
+[![CI](https://github.com/Ellath3may0/paranoia/actions/workflows/ci.yml/badge.svg)](https://github.com/Ellath3may0/paranoia/actions/workflows/ci.yml)
+
 A Linux hardening, audit and cleanup tool for Ubuntu, written in Rust. It is a port of `megascript.sh` that fixes the weaknesses of the original: it does not trust `PATH`, it audits persistence mechanisms the script never looked at, and it ships as a single static binary. See [docs/megascript-comparison.md](docs/megascript-comparison.md) for the full list of differences.
 
 > [!WARNING]
@@ -17,6 +19,7 @@ A Linux hardening, audit and cleanup tool for Ubuntu, written in Rust. It is a p
 - [Behaviour to know about](#behaviour-to-know-about)
 - [Documentation](#documentation)
 - [Status](#status)
+- [License](#license)
 
 ## Features
 
@@ -162,6 +165,7 @@ paranoia/
 | API docs | `cargo doc --no-deps --document-private-items --open`. Module headers describe every step: what it touches and why. |
 | [docs/megascript-comparison.md](docs/megascript-comparison.md) | What changed compared with the original shell script. |
 | [ROADMAP.md](ROADMAP.md) | Status, planned work, and decisions already made. |
+| [CHANGELOG.md](CHANGELOG.md) | What changed in each version. |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Dev setup, branch and commit conventions, how to add a step. |
 ## Status
 
@@ -177,3 +181,7 @@ The code compiles. It has not yet been run end to end.
 - [ ] Persistent (non-temporary) kernel module blocking option
 - [ ] Extra sysctl knobs (`kexec_load_disabled`, `perf_event_paranoid`, `io_uring_disabled`, userns limits) and a post-apply verify
 - [ ] `--lock-etc` (`chattr +i /etc`), deliberately not automatic because it breaks apt and password changes
+
+## License
+
+MIT. See [LICENSE](LICENSE).

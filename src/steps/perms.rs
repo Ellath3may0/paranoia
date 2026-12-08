@@ -64,7 +64,7 @@ pub fn permissions(c: &Ctx) -> Result<(), String> {
     // homes: owned by their user, private
     for e in fs::read_dir("/home").into_iter().flatten().flatten() {
         let h = e.path();
-        if !fs::symlink_metadata(&h).map_or(false, |m| m.is_dir()) { continue; }
+        if !fs::symlink_metadata(&h).is_ok_and(|m| m.is_dir()) { continue; }
         let name = h.file_name().unwrap().to_string_lossy().into_owned();
         let (uid, gid) = match util::user_ids(&name) {
             Some(x) => x,

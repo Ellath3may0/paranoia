@@ -95,7 +95,7 @@ pub fn run(c: &Ctx) -> Result<(), String> {
     cmd::run("systemctl", &["disable", "--now", "systemd-resolved"]);
     cmd::run("systemctl", &["mask", "systemd-resolved"]);
     util::chattr("/etc/resolv.conf", false);
-    let _ = fs::remove_file("/etc/resolv.conf");
+    // no remove_file first: write_file renames over the target (a symlink included), so there is never a moment without a resolver
     let _ = util::write_file("/etc/resolv.conf", &format!("nameserver {dns}\noptions timeout:2 attempts:2\n"), 0o644);
     util::chattr("/etc/resolv.conf", true);
     let ns = util::read("/etc/nsswitch.conf");
@@ -182,11 +182,11 @@ fn netplan(c: &Ctx, iface: &str) {
         let _ = fs::create_dir_all(&b);
         cmd::run("cp", &["-a", "/etc/netplan/.", &b]);
     }
-    for p in util::files_in("/etc/netplan") { if p.extension().map_or(false, |e| e == "yaml") { let _ = fs::remove_file(p); } }
+    for p in util::files_in("/etc/netplan") { if p.extension().is_some_and(|e| e == "yaml") { let _ = fs::remove_file(p); } }
     let y = format!("network:\n  version: 2\n  renderer: {renderer}\n  ethernets:\n    {iface}:\n      dhcp4: false\n      dhcp6: false\n      accept-ra: false\n      addresses: [{}]\n      routes:\n        - to: default\n          via: {}\n      nameservers:\n        addresses: [{}]\n", cf::WANT_CIDR, cf::WANT_GW, cf::WANT_DNS);
     let _ = util::write_file(mine, &y, 0o600);
     if !cmd::run("netplan", &["generate"]).ok { c.warn("NETWORK: netplan generate failed, config will not persist"); }
-    if util::files_in("/etc/systemd/network").iter().any(|p| p.extension().map_or(false, |e| e == "network")) {
+    if util::files_in("/etc/systemd/network").iter().any(|p| p.extension().is_some_and(|e| e == "network")) {
         c.warn("NETWORK: leftover /etc/systemd/network/*.network files, review");
     }
 }

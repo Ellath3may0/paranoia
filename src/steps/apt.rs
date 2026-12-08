@@ -31,7 +31,7 @@ fn snaps() -> Vec<String> {
 
 /// Step `snap`: removes snapd entirely, first migrating any snap on the scored-services list to an apt package.
 ///
-/// Snaps matching [`cf::SCORED_SNAP_REGEX`] are installed from apt when an apt candidate exists (their data
+/// Snaps matching [`cf::SCORED_SNAP_NAMES`] are installed from apt when an apt candidate exists (their data
 /// is not copied, hence a warning). If one has no candidate, snapd is deliberately kept and the step fails
 /// with `Err`, so a scored service is not destroyed. Otherwise all snaps are purged (apps first, then core
 /// snaps, then snapd, retrying up to 3 rounds), snapd units are disabled, `/snap/*` mounts are lazily
@@ -52,9 +52,9 @@ pub fn remove_snap(c: &Ctx) -> Result<(), String> {
     let mut migrated = vec![];
     if cmd::find("snap").is_some() {
         let mut keep = false;
-        for s in snaps().into_iter().filter(|s| cf::SCORED_SNAP_REGEX.iter().any(|r| s.contains(r))) {
+        for s in snaps().into_iter().filter(|s| cf::SCORED_SNAP_NAMES.iter().any(|r| s.contains(r))) {
             let cand = cmd::run("apt-cache", &["policy", &s]).text.lines()
-                .any(|l| l.trim().strip_prefix("Candidate:").map_or(false, |v| { let v = v.trim(); !v.is_empty() && !v.starts_with('(') }));
+                .any(|l| l.trim().strip_prefix("Candidate:").is_some_and(|v| { let v = v.trim(); !v.is_empty() && !v.starts_with('(') }));
             if cand && pkg::apt(&["install", &s], 0).ok {
                 c.warn(format!("migrated snap {s} to apt: copy its config/data manually"));
                 migrated.push(s);

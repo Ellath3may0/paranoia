@@ -42,8 +42,8 @@ pub fn run(name: &str, args: &[&str]) -> Out { exec(name, args, None, 0, None) }
 pub fn run_t(name: &str, args: &[&str], secs: u64) -> Out { exec(name, args, None, secs, None) }
 /// Like [`run`], but writes `input` to the child's stdin.
 ///
-/// The write happens before output is read and stdin is closed afterwards; input larger than the pipe buffer
-/// to a child that does not read it can block until the timeout kills it.
+/// The input is written from a helper thread and stdin is closed afterwards, so a child that never reads it
+/// cannot stall the caller past the timeout.
 pub fn run_in(name: &str, args: &[&str], input: &str) -> Out { exec(name, args, Some(input), 0, None) }
 
 /// Like [`run_t`], but the child starts in directory `dir` (a bad `dir` yields code 126).
@@ -121,7 +121,12 @@ fn exec_inner(name: &str, args: &[&str], input: Option<&str>, secs: u64, cwd: Op
         Err(e) => return Out { ok: false, code: 126, text: e.to_string() },
     };
     if let Some(i) = input {
-        if let Some(mut s) = ch.stdin.take() { let _ = s.write_all(i.as_bytes()); }
+        // written from a helper thread so a child that never reads stdin cannot block us before the timeout is armed;
+        // the thread ends when the write finishes or the pipe breaks (child exit or kill), and dropping `s` closes stdin
+        if let Some(mut s) = ch.stdin.take() {
+            let data = i.as_bytes().to_vec();
+            thread::spawn(move || { let _ = s.write_all(&data); });
+        }
     }
     let pid = ch.id() as i32;
     let step = vlog::current_step();
@@ -152,5 +157,41 @@ fn exec_inner(name: &str, args: &[&str], input: Option<&str>, secs: u64, cwd: Op
     match status {
         Ok(s) => Out { ok: s.success(), code: s.code().unwrap_or(-1), text: t },
         Err(e) => Out { ok: false, code: -1, text: e.to_string() },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn input_reaches_the_child() {
+        let o = exec("cat", &[], Some("hello"), 10, None);
+        assert!(o.ok, "{}", o.text);
+        assert_eq!(o.text, "hello");
+    }
+
+    #[test]
+    fn a_child_that_never_reads_stdin_cannot_block_past_the_timeout() {
+        // 4 MiB is far more than a pipe holds, so the write blocks until the child is killed
+        let big = "x".repeat(4 << 20);
+        let t = Instant::now();
+        let o = exec("sleep", &["30"], Some(&big), 1, None);
+        assert_eq!(o.code, 124, "{}", o.text);
+        assert!(t.elapsed().as_secs() < 10, "took {:?}", t.elapsed());
+    }
+
+    #[test]
+    fn a_missing_program_is_reported_not_run() {
+        let o = exec("definitely-not-a-program", &[], None, 5, None);
+        assert_eq!(o.code, 127);
+    }
+
+    #[test]
+    fn a_slow_command_is_killed_with_its_children() {
+        let t = Instant::now();
+        let o = exec("sh", &["-c", "sleep 30 & sleep 30"], None, 1, None);
+        assert_eq!(o.code, 124);
+        assert!(t.elapsed().as_secs() < 10, "took {:?}", t.elapsed());
     }
 }
