@@ -178,7 +178,8 @@ All external programs go through `infra::cmd`:
 4. Stdout and stderr are read by pump threads, and the last output line feeds the live "no output for Ns"
    display.
 5. A command with no explicit timeout gets a 120 s default. Long jobs pass their own cap (`run_t`).
-6. Commands that take 3 s or longer get a `slow:` line in `verbose.log`. Failed commands are recorded with
+6. Commands that take 3 s or longer get a `slow[step]:` line in `verbose.log` with the step name, the command (for apt, the verb and packages
+   rather than the fixed option prefix), its duration and exit code. Failed commands are recorded with
    their output.
 
 ## Logging and output
