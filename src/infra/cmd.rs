@@ -54,6 +54,27 @@ const DEFAULT_SECS: u64 = 120;
 /// Commands at least this slow get a `slow:` line in verbose.log, to show where a run spends its time.
 const SLOW_SECS: u64 = 3;
 
+/// Longest argument text shown in a `slow:` line.
+const SLOW_ARGS_MAX: usize = 240;
+
+/// The arguments of a command as shown in a `slow:` line.
+///
+/// For `apt-get` and `apt` the fixed option prefix (`-y` and `-o Key=Value` pairs, which are about 270
+/// characters of [`crate::config::APT_OPTS`]) is dropped, so the verb and the package names are what is left to
+/// read. Anything longer than [`SLOW_ARGS_MAX`] characters is cut with `...`.
+fn describe_args(name: &str, args: &[&str]) -> String {
+    let mut rest = args;
+    if name == "apt-get" || name == "apt" {
+        let mut i = 0;
+        while i < rest.len() {
+            match rest[i] { "-y" => i += 1, "-o" => i += 2, _ => break }
+        }
+        rest = &rest[i.min(rest.len())..];
+    }
+    let a = rest.join(" ");
+    if a.chars().count() > SLOW_ARGS_MAX { format!("{}...", a.chars().take(SLOW_ARGS_MAX).collect::<String>()) } else { a }
+}
+
 /// Common entry for all `run*` functions: applies the default timeout, then logs slow and failed commands.
 ///
 /// Side effects: appends a `slow:` line to verbose.log for commands taking at least [`SLOW_SECS`], and calls
@@ -64,8 +85,8 @@ fn exec(name: &str, args: &[&str], input: Option<&str>, secs: u64, cwd: Option<&
     let o = exec_inner(name, args, input, secs, cwd);
     let el = t.elapsed().as_secs();
     if el >= SLOW_SECS {
-        let a = args.join(" ");
-        vlog::write("slow", &format!("{name} {} took {el}s (exit {})", if a.len() > 160 { format!("{}...", a.chars().take(160).collect::<String>()) } else { a }, o.code));
+        let step = vlog::current_step().unwrap_or_else(|| "-".into());
+        vlog::write(&format!("slow[{step}]"), &format!("{name} {} took {el}s (exit {})", describe_args(name, args), o.code));
     }
     if !o.ok { crate::infra::vlog::note_cmd_fail(name, args, o.code, &o.text); }
     o
@@ -163,6 +184,34 @@ fn exec_inner(name: &str, args: &[&str], input: Option<&str>, secs: u64, cwd: Op
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn describe_args_drops_the_apt_option_prefix() {
+        let a = ["-y", "-o", "DPkg::Lock::Timeout=300", "-o", "Acquire::Retries=0", "install", "--only-upgrade", "openssl", "curl"];
+        assert_eq!(describe_args("apt-get", &a), "install --only-upgrade openssl curl");
+        assert_eq!(describe_args("apt", &a), "install --only-upgrade openssl curl");
+    }
+
+    #[test]
+    fn describe_args_keeps_apt_flags_that_are_not_the_prefix() {
+        assert_eq!(describe_args("apt-get", &["-s", "--with-new-pkgs", "upgrade"]), "-s --with-new-pkgs upgrade");
+        assert_eq!(describe_args("apt-get", &["-y", "-o"]), "");
+        assert_eq!(describe_args("apt-get", &[]), "");
+    }
+
+    #[test]
+    fn describe_args_leaves_other_commands_alone() {
+        assert_eq!(describe_args("systemctl", &["list-timers", "--all"]), "list-timers --all");
+        assert_eq!(describe_args("sh", &["-o", "x"]), "-o x");
+    }
+
+    #[test]
+    fn describe_args_truncates_long_input() {
+        let long = "x".repeat(500);
+        let d = describe_args("echo", &[long.as_str()]);
+        assert_eq!(d.chars().count(), SLOW_ARGS_MAX + 3);
+        assert!(d.ends_with("..."));
+    }
 
     #[test]
     fn input_reaches_the_child() {
