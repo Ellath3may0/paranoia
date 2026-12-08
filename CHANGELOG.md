@@ -23,6 +23,8 @@ All notable changes to this project are recorded here. The format follows
 
 - `purge` simulates both the package purge and `autoremove --purge` first and skips either one, with a warning, if it would also remove a scored/auth package, as `schedulers` already did. Other collateral removals (`ubuntu-minimal` goes with `telnet`) are reported. A failed simulation skips the run.
 
+- apt output no longer shows `Unit packagekit.service is masked` after every install. That error came from apt's PackageKit hook hitting the runtime mask paranoia sets on purpose; only that one line is dropped.
+
 ### Changed
 
 - Removed the list that was meant to skip kernel headers, `linux-modules-extra` and `linux-generic` in the security upgrade. It never took effect: upgrading `linux-image-generic` makes apt upgrade the pinned metapackages, which pulls the new headers and `modules-extra` in as dependencies (64 MB of the 148 MB download on the test VM). It also made the final report list those packages as "not applied" when they were. The 0.5.0 entry that claimed the skip is corrected.
