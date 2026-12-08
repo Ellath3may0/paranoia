@@ -34,7 +34,7 @@ Roughly in priority order.
 
 - [ ] Full run on Ubuntu 24.04, and a repeat of 22.04 with the current build
 - [ ] Use the `slow:` lines from a full run to find what still dominates the `upgrade` step (download, unpack, or initramfs triggers)
-- [ ] Investigate `KERNEL-LPE: block check FAILED for: ksmbd` seen on the 22.04 VM
+- [ ] Re-run on the 22.04 VM and confirm `KERNEL-LPE: block check FAILED for: ksmbd` is gone. The likely cause was another tool's `install ksmbd ...` rule sorting before ours, which kmod prefers; the check now accepts that and, if it still fails, prints what `modprobe -n -v` said.
 
 ### Quality
 

@@ -14,8 +14,9 @@ use std::{fs, path::Path};
 /// attack surface) until reboot, and turns off KVM nested virtualization.
 ///
 /// Writes a modprobe config under `/run` (a tmpfs, so the block disappears on reboot and cannot brick boot)
-/// with `install <m> /bin/false` plus `blacklist`, unloads loaded modules, and then verifies: `modprobe -n -v`
-/// must show `/bin/false`. Warns about modules built into the kernel (cannot be blocked), modules still
+/// with `install <m> /bin/false` plus `blacklist`, unloads loaded modules, and then verifies with `modprobe -n -v` that
+/// no module would be loaded (see [`block_state`]); a module that is already blocked by another tool's `install` rule
+/// passes and is only logged. Warns about modules built into the kernel (cannot be blocked), modules still
 /// loaded because in use, failed block checks, and nested KVM still enabled. It always ends with a summary
 /// warning, since this is a stopgap until a patched kernel is installed.
 ///
@@ -41,17 +42,49 @@ pub fn lpe(c: &Ctx) -> Result<(), String> {
 
     let now = loaded();
     let still: Vec<&str> = usable.iter().copied().filter(|m| now.contains(&m.to_string())).collect();
-    let unblocked: Vec<&str> = usable.iter().copied().filter(|m| !cmd::run("modprobe", &["-n", "-v", m]).text.contains("/bin/false")).collect();
+    let mut unblocked: Vec<String> = vec![];
+    for m in &usable {
+        match block_state(&cmd::run("modprobe", &["-n", "-v", m]).text) {
+            Block::Ours => {}
+            Block::Other(how) => c.log(&format!("KERNEL-LPE: {m} is already blocked by another install rule ({how}); ours is a backup")),
+            Block::Open(why) => unblocked.push(format!("{m} (modprobe -n -v: {why})")),
+        }
+    }
     for f in ["/sys/module/kvm_intel/parameters/nested", "/sys/module/kvm_amd/parameters/nested"] {
         if matches!(util::read(f).trim(), "1" | "Y") { c.warn(format!("KERNEL-LPE: KVM nested virtualization still on ({f}), Januscape not mitigated until reboot or module reload")); }
     }
     if !built.is_empty() { c.warn(format!("KERNEL-LPE: built into the running kernel, cannot be blocked: {}. Boot a patched kernel or add initcall_blacklist=<module>_init to the kernel command line.", built.join(" "))); }
     if !still.is_empty() { c.warn(format!("KERNEL-LPE: blocked but still loaded (in use): {}. Reboot into a patched kernel.", still.join(" "))); }
-    if !unblocked.is_empty() { c.warn(format!("KERNEL-LPE: block check FAILED for: {}", unblocked.join(" "))); }
+    if !unblocked.is_empty() { c.warn(format!("KERNEL-LPE: block check FAILED for: {}", unblocked.join("; "))); }
     c.warn(format!("KERNEL-LPE: {} modules blocked until reboot ({conf}). Install a patched kernel before rebooting. Not covered: GhostLock CVE-2026-43499 and any bug with no module to block.", usable.len()));
     Ok(())
 }
 
+/// What `modprobe -n -v <module>` says will happen when something asks for the module.
+#[derive(Debug, PartialEq, Eq)]
+enum Block {
+    /// Our `install <module> /bin/false` rule is the one in effect.
+    Ours,
+    /// Another `install` rule is in effect (the command is kept). The module cannot be loaded either way.
+    Other(String),
+    /// The module would be loaded, or the output was not understood. Holds the first useful line of output.
+    Open(String),
+}
+
+/// Classifies the output of `modprobe -n -v <module>` (a dry run that prints what it would do).
+///
+/// kmod uses the first `install` rule it reads for a module, so a rule from another tool in `/etc/modprobe.d`
+/// (for example `install ksmbd /bin/true`) can sit in front of ours. That still blocks the module, so it is not a
+/// failure. Only an `insmod` line, or output with no `install` line at all, means the module could be loaded.
+fn block_state(out: &str) -> Block {
+    let lines: Vec<&str> = out.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    if let Some(l) = lines.iter().find(|l| l.starts_with("insmod ")) { return Block::Open((*l).to_string()); }
+    match lines.iter().find_map(|l| l.strip_prefix("install ")) {
+        Some(cmd) if cmd.contains("/bin/false") => Block::Ours,
+        Some(cmd) => Block::Other(cmd.trim().to_string()),
+        None => Block::Open(lines.first().map_or("no output".to_string(), |l| (*l).to_string())),
+    }
+}
 /// True if a postfix `mynetworks` value contains `0.0.0.0/0`, `::/0` or an IPv4 prefix shorter than /16,
 /// meaning almost anyone may relay mail.
 fn broad_net(s: &str) -> bool {
@@ -142,4 +175,38 @@ pub fn memory_only(c: &Ctx) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn our_rule_is_recognised() {
+        assert_eq!(block_state("install /bin/false \n"), Block::Ours);
+        assert_eq!(block_state("install /bin/false"), Block::Ours);
+    }
+
+    #[test]
+    fn another_tools_install_rule_still_counts_as_blocked() {
+        assert_eq!(block_state("install /bin/true \n"), Block::Other("/bin/true".into()));
+        assert_eq!(block_state("install /usr/sbin/nologin"), Block::Other("/usr/sbin/nologin".into()));
+    }
+
+    #[test]
+    fn a_module_that_would_load_is_open() {
+        let o = "insmod /lib/modules/5.15.0-203-generic/kernel/fs/ksmbd/ksmbd.ko \n";
+        assert_eq!(block_state(o), Block::Open("insmod /lib/modules/5.15.0-203-generic/kernel/fs/ksmbd/ksmbd.ko".into()));
+    }
+
+    #[test]
+    fn dependencies_that_would_load_count_as_open_even_with_an_install_line() {
+        assert!(matches!(block_state("insmod /lib/a.ko\ninstall /bin/false\n"), Block::Open(_)));
+    }
+
+    #[test]
+    fn unrecognised_or_empty_output_is_open_and_says_so() {
+        assert_eq!(block_state(""), Block::Open("no output".into()));
+        assert_eq!(block_state("modprobe: FATAL: Module ksmbd not found in directory /lib/modules/5.15.0\n"), Block::Open("modprobe: FATAL: Module ksmbd not found in directory /lib/modules/5.15.0".into()));
+    }
 }
