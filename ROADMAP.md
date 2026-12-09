@@ -6,9 +6,10 @@ Status of the project and what is planned. For how the code is organised, see
 ## Status
 
 The tool has been run end to end on an Ubuntu 22.04 VM (kernel 5.15).
-There are 95 unit tests (step-graph validation, invoking-user selection, `/dev/shm` handling, command execution,
+There are 104 unit tests (step-graph validation, invoking-user selection, `/dev/shm` handling, command execution,
 argument parsing, boot-parameter stripping, initrd comparison, sysctl file ordering, module block checks, `write_file`,
-apt simulation and dpkg log parsing, the initramfs trigger hold). They cover the pure logic and the command runner only: nothing yet exercises the steps against a real system. Tests run on Linux, see
+apt simulation and dpkg log parsing, the initramfs trigger hold, dpkg status, md5sums and diversion parsing, URL host
+parsing, the live activity line). They cover the pure logic and the command runner only: nothing yet exercises the steps against a real system. Tests run on Linux, see
 [CONTRIBUTING.md](CONTRIBUTING.md#tests).
 
 Completed so far:
@@ -40,9 +41,9 @@ Roughly in priority order.
 
 ### Quality
 
-- [x] Unit tests for the step graph, `pick_user`, the `/dev/shm` helpers, `cmd`, argument parsing, `strip_params`, the initrd candidate paths, the module block check, the sysctl file name, apt simulation parsing, the upgrade target list, `write_file`, the initramfs trigger hold and the dpkg log ordering check (95 tests)
+- [x] Unit tests for the step graph, `pick_user`, the `/dev/shm` helpers, `cmd`, argument parsing, `strip_params`, the initrd candidate paths, the module block check, the sysctl file name, apt simulation parsing, the upgrade target list, `write_file`, the initramfs trigger hold, the dpkg log ordering check, `host_of` and `is_fqdn`, installed-package, md5sums and diversion parsing (104 tests)
 - [x] A CI workflow (clippy and rustdoc with warnings denied, tests, musl release build). `cargo fmt --check` is deliberately not part of it, see [CONTRIBUTING.md](CONTRIBUTING.md#before-you-commit).
-- [ ] More unit tests for the remaining pure logic: `host_of`, `is_fqdn`, baseline parsing and voting, `stomp_signs`
+- [ ] More unit tests for the remaining pure logic: baseline parsing and voting, `stomp_signs`
 - [ ] A VM or container based smoke test of `--no-apt --no-passwords`
 
 ### Behaviour
@@ -74,4 +75,4 @@ Ideas that were considered and rejected, so they are not re-litigated without ne
 | Parallelise package md5 verification further | `pkg::tampered` is already multithreaded. On a 2 vCPU VM the cost is one very large package, not a lack of threads. |
 | Prefetch the security upgrade's packages with `--download-only` | On the test VM the download was 25 s of a 234 s upgrade (148 MB at 6 MB/s). The rest is unpacking, the new kernel's initramfs (about 79 s) and service restarts, so prefetching saves almost nothing. |
 | Run the tool from the `.deb` `postinst` | dpkg holds the package lock for the whole script, so every apt step would wait on its own parent. |
-| Make the kernel LPE module blocks persistent, and add an opt-in `--no-kernel-upgrade` | The blocks stay in `/run/modprobe.d` and the targeted kernel upgrade stays the permanent fix. A new kernel is the default boot entry, so after a reboot the blocks are redundant. Persisting them would need an initramfs-hash exception (`/etc/modprobe.d` is a hashed input) and a way to remove them once the kernel is patched. They also cannot cover `tun` (built in), GhostLock, `ksmbd` (check failing) or unknown bugs. Revisit only if the kernel step is measured to dominate a time-limited run. |
+| Make the kernel LPE module blocks persistent, and add an opt-in `--no-kernel-upgrade` | The blocks stay in `/run/modprobe.d` and the targeted kernel upgrade stays the permanent fix. A new kernel is the default boot entry, so after a reboot the blocks are redundant. Persisting them would need an initramfs-hash exception (`/etc/modprobe.d` is a hashed input) and a way to remove them once the kernel is patched. They also cannot cover `tun` (built in), GhostLock or unknown bugs. Revisit only if the kernel step is measured to dominate a time-limited run. |
