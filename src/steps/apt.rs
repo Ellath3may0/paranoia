@@ -8,7 +8,7 @@
 //! `systemctl disable --now snapd*`, `umount -l /snap/*`, several snap data directories,
 //! `/etc/apt/preferences.d/nosnap.pref`, and `<work>/skipped_security_upgrades`.
 //! Package name lists come from [`crate::config`].
-use crate::{infra::cmd, config as cf, ctx::Ctx, system::pkg, infra::util};
+use crate::{infra::cmd, config as cf, ctx::Ctx, system::{boot, pkg}, infra::util};
 use std::{collections::HashSet, fs};
 
 /// Set once `snap list` times out: snapd is hung, so further snap calls would only burn their timeouts.
@@ -86,11 +86,21 @@ pub fn remove_snap(c: &Ctx) -> Result<(), String> {
     Ok(())
 }
 
-/// Installed packages with a pending update from a -security pocket (simulated, no changes).
-fn pending_security() -> Vec<String> {
-    cmd::run("apt-get", &["-s", "--with-new-pkgs", "upgrade"]).text.lines()
-        .filter(|l| l.starts_with("Inst ") && l.contains("-security"))
-        .filter_map(|l| l.split_whitespace().nth(1).map(String::from)).collect()
+/// Packages an `apt-get -s` run would install or upgrade, each with whether the version comes from a -security
+/// pocket.
+fn simulated_installs(sim: &str) -> Vec<(String, bool)> {
+    sim.lines().filter(|l| l.starts_with("Inst "))
+        .filter_map(|l| l.split_whitespace().nth(1).map(|p| (p.to_string(), l.contains("-security")))).collect()
+}
+
+/// dpkg's log, which the upgrade reads back to see what happened in which order.
+const DPKG_LOG: &str = "/var/log/dpkg.log";
+
+/// What dpkg appended to its log after it was `start` bytes long, or `None` if that is unknown (unreadable, or
+/// shorter than `start` because it was rotated).
+fn dpkg_log_since(start: u64) -> Option<String> {
+    let b = fs::read(DPKG_LOG).ok()?;
+    b.get(usize::try_from(start).ok()?..).map(|t| String::from_utf8_lossy(t).into_owned())
 }
 
 /// True if a package is one of the upgrade targets: it matches [`cf::THREAT_PREFIXES`].
@@ -100,14 +110,21 @@ fn threat(p: &str) -> bool { cf::THREAT_PREFIXES.iter().any(|t| p.starts_with(t)
 ///
 /// Pending `-security` updates are found by simulation (`apt-get -s`, using the current package lists).
 /// Those matching `threat` are installed with `--only-upgrade`; the rest are written to
-/// `<work>/skipped_security_upgrades` for the user. A new `linux-image` triggers
-/// [`crate::system::boot::adopt_new_initrds`] so the boot baseline accepts the new initramfs.
+/// `<work>/skipped_security_upgrades` for the user.
+///
+/// Initramfs work is kept to one build per image. When a new `linux-image` is installed (and initramfs-tools
+/// itself is not), the initramfs-tools trigger is held for the apt call
+/// ([`boot::hold_initramfs_trigger`]), so `udev` or `kmod` in the same run no longer rebuilds an initrd the
+/// kernel's hook has just built, or the running kernel's. dpkg's log of the run then decides whether the newest
+/// initrd needs the one rebuild the trigger was for ([`boot::finish_held_upgrade`]). Initrds built during the
+/// upgrade are recorded in the boot baseline ([`boot::adopt_upgrade_initrds`]).
 ///
 /// # Errors
 /// `Err` if the apt install fails.
 pub fn upgrade(c: &Ctx) -> Result<(), String> {
-    let sec = pending_security();
-    let (tgt, skip): (Vec<String>, Vec<String>) = sec.into_iter().partition(|p| threat(p));
+    let sim = simulated_installs(&cmd::run("apt-get", &["-s", "--with-new-pkgs", "upgrade"]).text);
+    let sec = sim.iter().filter(|p| p.1).map(|p| p.0.clone());
+    let (tgt, skip): (Vec<String>, Vec<String>) = sec.partition(|p| threat(p));
     let _ = fs::write(c.work.join("skipped_security_upgrades"), skip.join("\n"));
     if c.no_pkg {
         c.report_only(&format!("targeted security upgrade skipped, pending (per current lists, no apt update run): {}", if tgt.is_empty() { "none".into() } else { tgt.join(" ") }));
@@ -117,14 +134,22 @@ pub fn upgrade(c: &Ctx) -> Result<(), String> {
     c.log(&format!("targeted security upgrade: {}", tgt.join(" ")));
     // unsafe-io skips per-file fsyncs: a big win for kernel unpacks, and a crash here means rerunning anyway
     let mut a = vec!["-o", "Dpkg::Options::=--force-unsafe-io", "install", "--only-upgrade"]; a.extend(tgt.iter().map(|s| s.as_str()));
+    let new_kernel = tgt.iter().any(|p| p.starts_with("linux-image-"));
+    let initrds_may_change = new_kernel || tgt.iter().any(|p| boot::initramfs_activator(p));
+    let before = if initrds_may_change { boot::initrd_hashes() } else { Default::default() };
+    // a conffile of initramfs-tools must not be upgraded while the hold is in it, so leave the trigger alone then
+    let hold = if new_kernel && !sim.iter().any(|p| p.0.starts_with("initramfs-tools")) { boot::hold_initramfs_trigger(c) } else { None };
+    let log_start = fs::metadata(DPKG_LOG).map(|m| m.len()).ok();
     let started = std::time::Instant::now();
     let o = pkg::apt(&a, 0);
     c.log(&o.text);
     report_slow_dpkg_steps(started.elapsed().as_secs());
-    if o.ok {
-        if tgt.iter().any(|p| p.starts_with("linux-image")) { crate::system::boot::adopt_new_initrds(c); }
-        Ok(())
-    } else { Err("targeted upgrade failed (see main.log)".into()) }
+    if let Some(h) = hold {
+        drop(h);
+        boot::finish_held_upgrade(c, log_start.and_then(dpkg_log_since).as_deref());
+    }
+    if initrds_may_change { boot::adopt_upgrade_initrds(c, &before); }
+    if o.ok { Ok(()) } else { Err("targeted upgrade failed (see main.log)".into()) }
 }
 
 /// Writes the longest pauses of the dpkg run that just ended, from `/var/log/dpkg.log`, to `verbose.log` (tag
@@ -197,6 +222,17 @@ mod tests {
         for p in ["linux-image-5.15.0-208-generic", "linux-modules-5.15.0-208-generic", "linux-image-generic", "linux-generic", "linux-headers-generic", "linux-headers-5.15.0-208"] {
             assert!(threat(p), "{p}");
         }
+    }
+
+    #[test]
+    fn simulation_lists_every_install_and_marks_the_security_ones() {
+        let sim = "\
+Inst udev [249.11-0ubuntu3.22] (249.11-0ubuntu3.23 Ubuntu:22.04/jammy-updates, Ubuntu:22.04/jammy-security [amd64])
+Inst linux-image-5.15.0-208-generic (5.15.0-208.218 Ubuntu:22.04/jammy-updates, Ubuntu:22.04/jammy-security [amd64])
+Inst initramfs-tools [0.140ubuntu13.4] (0.140ubuntu13.5 Ubuntu:22.04/jammy-updates [all])
+Conf udev (249.11-0ubuntu3.23 Ubuntu:22.04/jammy-updates, Ubuntu:22.04/jammy-security [amd64])
+";
+        assert_eq!(simulated_installs(sim), [("udev".to_string(), true), ("linux-image-5.15.0-208-generic".into(), true), ("initramfs-tools".into(), false)]);
     }
 
     #[test]

@@ -16,6 +16,10 @@
 //! - **grub** (private `grub`): a fresh `grub-mkconfig` is generated into the work directory and its
 //!   sha256 compared with `/boot/grub/grub.cfg`. Equal and no stomp signs means skip. Otherwise the fresh
 //!   file is installed atomically (or `update-grub` is run as the fallback).
+//! - **During the security upgrade** ([`hold_initramfs_trigger`], [`finish_held_upgrade`],
+//!   [`adopt_upgrade_initrds`]): when a new kernel is installed, the initramfs-tools trigger is held so dpkg
+//!   builds each initrd once; afterwards dpkg's own log decides whether the newest one still needs a rebuild,
+//!   and initrds built during the upgrade are recorded in the baseline.
 //! - Mtimes are never used as evidence of *no* change. They are only used by [`stomp_signs`] as evidence of
 //!   forgery, and then only to force the slow path.
 //!
@@ -312,6 +316,12 @@ fn inspect_initrd(c: &Ctx, img: &str) {
 /// The two rebuilds run concurrently (grub on a helper thread, initramfs on the caller's thread); the
 /// helper's live-display log is merged back afterwards. See the module docs for the decision rules.
 pub fn boot_rebuild(c: &Ctx) {
+    // before the inputs are hashed: a hold left by an interrupted upgrade changes that hash and disables the trigger
+    match release_initramfs_trigger() {
+        Some(true) => c.warn(format!("BOOT: removed an update_initramfs=no hold that an interrupted run left in {TRIGGER_CONF}")),
+        Some(false) => c.warn(format!("BOOT: {TRIGGER_CONF} still holds the initramfs-tools trigger from an interrupted run and it could not be removed; package upgrades will not refresh the initramfs")),
+        None => {}
+    }
     audit_boot_inputs(c);
     // grub.cfg and the initramfs are independent, so do them at the same time
     let step = crate::infra::vlog::current_step();
@@ -323,23 +333,138 @@ pub fn boot_rebuild(c: &Ctx) {
     if let Some(l) = helper { crate::infra::vlog::merge(l); }
 }
 
-/// After a kernel upgrade dpkg built a new initrd from the (already audited) system files. Record initrds that
-/// have no baseline yet so the next run does not rebuild everything. Skipped if there is no baseline to extend
-/// or the new image has time-stomp signs.
+/// sha256 of every initrd in `/boot`, keyed by path: the "before" picture for [`adopt_upgrade_initrds`].
+pub fn initrd_hashes() -> BTreeMap<String, String> { initrds().into_iter().filter_map(|i| hash_file(&i).map(|h| (i, h))).collect() }
+
+/// After the security upgrade, record in the baseline the initrds that were built during it (by dpkg, or by
+/// [`finish_held_upgrade`]) from the already audited system files, so the next run neither rebuilds every
+/// image nor reports them as tampered.
 ///
-/// Only adds entries; existing hashes and `initrd-inputs` are never changed. Saves the baseline (all copies)
-/// only if something was added.
-pub fn adopt_new_initrds(c: &Ctx) {
+/// `before` is [`initrd_hashes`] taken just before apt ran. An initrd with no baseline entry is added (a new
+/// kernel). One whose content changed is updated only if it matched the baseline before the upgrade: a mismatch
+/// that predates this step is left for the next bootloader step to report and rebuild. Skipped without a
+/// baseline, and for images with time-stomp signs. `initrd-inputs` is never changed. Saves the baseline (all
+/// copies) only if something changed.
+pub fn adopt_upgrade_initrds(c: &Ctx, before: &BTreeMap<String, String>) {
     let mut st = State::load(c);
     if st.get("initrd-inputs").is_none() { return; }
-    let mut added = 0;
+    let (mut added, mut updated) = (0, 0);
     for i in initrds() {
         let key = format!("initrd:{i}");
-        if st.get(&key).is_some() { continue; }
-        if !stomp_signs(&i).is_empty() { c.warn(format!("BOOT: new {i} has time-stomp signs, not added to the baseline")); continue; }
-        if let Some(h) = hash_file(&i) { st.set(key, h); added += 1; }
+        let Some(h) = hash_file(&i) else { continue };
+        let base = st.get(&key);
+        let new_image = base.is_none();
+        let rebuilt_here = base.is_some() && before.get(&i) == base && base != Some(&h);
+        if !new_image && !rebuilt_here { continue; }
+        if !stomp_signs(&i).is_empty() { c.warn(format!("BOOT: {i} (built by the upgrade) has time-stomp signs, not added to the baseline")); continue; }
+        st.set(key, h);
+        if new_image { added += 1; } else { updated += 1; }
     }
-    if added > 0 { c.log(&format!("baseline extended with {added} initrd(s) built by the kernel upgrade")); st.save(c); }
+    if added + updated > 0 {
+        c.log(&format!("baseline: {added} initrd(s) added and {updated} updated after being built by the security upgrade"));
+        st.save(c);
+    }
+}
+
+/// The file whose `update_initramfs` setting the initramfs-tools trigger obeys. `update-initramfs` reads no
+/// environment variable for it, so this file is the only switch.
+const TRIGGER_CONF: &str = "/etc/initramfs-tools/update-initramfs.conf";
+
+/// First line of what [`hold_initramfs_trigger`] appends to [`TRIGGER_CONF`]. Everything from the newline before
+/// it to the end of the file is ours, so removing that restores the original bytes (the file is one of the
+/// hashed [`cf::INITRAMFS_INPUTS`]).
+const HOLD_MARK: &str = "# paranoia: initramfs-tools trigger held for the security upgrade, removed when it ends";
+
+/// `t` with the hold appended (a later `update_initramfs=no` overrides the earlier setting when sourced).
+fn with_hold(t: &str) -> String { format!("{t}\n{HOLD_MARK}\nupdate_initramfs=no\n") }
+
+/// `t` without the hold, or `None` if it has none. Exact inverse of [`with_hold`].
+fn without_hold(t: &str) -> Option<&str> { t.find(&format!("\n{HOLD_MARK}")).map(|i| &t[..i]) }
+
+/// Permission bits of [`TRIGGER_CONF`], 0644 if it cannot be read.
+fn trigger_conf_mode() -> u32 { fs::metadata(TRIGGER_CONF).map(|m| m.mode() & 0o7777).unwrap_or(0o644) }
+
+/// While alive, the initramfs-tools trigger (`update-initramfs -u` after dpkg runs) does nothing. Dropping it
+/// removes the hold, also when the step unwinds.
+pub struct TriggerHold<'a>(&'a Ctx);
+impl Drop for TriggerHold<'_> {
+    fn drop(&mut self) {
+        if release_initramfs_trigger() == Some(false) {
+            self.0.warn(format!("BOOT: could not remove the update_initramfs=no hold from {TRIGGER_CONF}; delete the lines from \"{HOLD_MARK}\" on, or package upgrades will not refresh the initramfs"));
+        }
+    }
+}
+
+/// Holds the initramfs-tools trigger for the security upgrade, when a new kernel is being installed.
+///
+/// The kernel's own postinst.d hook builds its initrd with `update-initramfs -c`, not through the trigger.
+/// When a package such as `udev` or `kmod` is in the same run, it activates the trigger as well, which then
+/// rebuilds the highest kernel that already has an initrd: the new kernel a second time, or (when dpkg runs the
+/// trigger first, as on Ubuntu 22.04 and 24.04) the running kernel's initrd, which also breaks its baseline
+/// entry and costs a rebuild of every image on the next run. [`finish_held_upgrade`] does the one rebuild that
+/// may still be needed. `None` (and a warning if writing failed) leaves the trigger alone.
+pub fn hold_initramfs_trigger(c: &Ctx) -> Option<TriggerHold<'_>> {
+    let t = fs::read_to_string(TRIGGER_CONF).ok()?;
+    if without_hold(&t).is_some() { return Some(TriggerHold(c)); }
+    match util::write_file(TRIGGER_CONF, &with_hold(&t), trigger_conf_mode()) {
+        Ok(()) => Some(TriggerHold(c)),
+        Err(e) => { c.warn(format!("could not hold the initramfs-tools trigger ({e}); the upgrade may build an initrd twice")); None }
+    }
+}
+
+/// Removes a hold from `/etc/initramfs-tools/update-initramfs.conf`: `None` if there was none, `Some(true)` if it was removed.
+pub fn release_initramfs_trigger() -> Option<bool> {
+    let t = fs::read_to_string(TRIGGER_CONF).ok()?;
+    let orig = without_hold(&t)?;
+    Some(util::write_file(TRIGGER_CONF, orig, trigger_conf_mode()).is_ok())
+}
+
+/// True if installed package `p` asks for an initramfs rebuild when it changes: its trigger file or postinst
+/// names `update-initramfs` (udev, kmod, cryptsetup-initramfs, microcode, linux-firmware, ...). initramfs-tools
+/// itself is excluded, since its postinst is the trigger.
+pub fn initramfs_activator(p: &str) -> bool {
+    !p.starts_with("initramfs-tools")
+        && ["triggers", "postinst"].iter().any(|e| pkg::info_path(p, e).is_some_and(|f| util::read(&f).contains("update-initramfs")))
+}
+
+/// The package a dpkg.log line says was installed, upgraded, configured or removed, or moved through an unpack
+/// or configure state, without its `:arch`. `None` for other lines (`trigproc`, `conffile`, `startup`, ...).
+fn changed_pkg(line: &str) -> Option<&str> {
+    let f: Vec<&str> = line.split_whitespace().collect();
+    let p = match f.get(2..)? {
+        ["install" | "upgrade" | "configure" | "remove" | "purge", p, ..] => *p,
+        ["status", "half-installed" | "unpacked" | "half-configured", p, ..] => *p,
+        _ => return None,
+    };
+    Some(p.split(':').next().unwrap_or(p))
+}
+
+/// Whether the newest initrd may lack files from the dpkg run whose log lines are `log`: some package for which
+/// `activator` holds changed, and either no kernel's postinst.d hook ran (`trigproc linux-image-*`, where the
+/// initrd is built) or the change came after the last one.
+fn initrd_may_be_stale(log: &str, activator: impl Fn(&str) -> bool) -> bool {
+    let lines: Vec<&str> = log.lines().collect();
+    let Some(last_change) = lines.iter().rposition(|l| changed_pkg(l).is_some_and(&activator)) else { return false };
+    let kernel_hook = lines.iter().rposition(|l| {
+        let f: Vec<&str> = l.split_whitespace().collect();
+        f.get(2) == Some(&"trigproc") && f.get(3).is_some_and(|p| p.starts_with("linux-image-"))
+    });
+    kernel_hook.is_none_or(|k| last_change > k)
+}
+
+/// After a security upgrade that ran with the trigger held: rebuild the newest initrd once, if this run's dpkg
+/// log says it may be stale (see [`hold_initramfs_trigger`]). That is the one rebuild the trigger was for; the
+/// hold only drops the redundant ones. `log` is what dpkg appended to its log during the run, `None` if that is
+/// unknown (then it rebuilds). Call it after the hold is released.
+pub fn finish_held_upgrade(c: &Ctx, log: Option<&str>) {
+    if log.is_some_and(|l| !initrd_may_be_stale(l, initramfs_activator)) {
+        c.log("initramfs-tools trigger was held: the newest initrd was built after every initramfs-related package changed, no rebuild needed");
+        return;
+    }
+    c.log("initramfs-tools trigger was held: the newest initrd may predate an initramfs-related package of this upgrade, rebuilding it once");
+    let o = cmd::run_t("update-initramfs", &["-u"], 900);
+    c.log(&o.text);
+    if !o.ok { c.warn("update-initramfs -u after the security upgrade failed: the newest initrd may lack this upgrade's files"); }
 }
 
 #[cfg(test)]
@@ -399,6 +524,104 @@ mod tests {
     fn other_entries_are_not_checked() {
         for rel in ["conf/initramfs.conf", "kernel/x86/microcode/GenuineIntel.bin", "etc/fstab", "var/lib/x"] {
             assert!(initrd_candidates(rel).is_none(), "{rel}");
+        }
+    }
+
+    #[test]
+    fn removing_the_hold_restores_the_exact_original_bytes() {
+        for orig in ["update_initramfs=yes\nbackup_initramfs=no\n", "update_initramfs=yes", "", "# only a comment\n\n"] {
+            let held = with_hold(orig);
+            assert!(held.ends_with("update_initramfs=no\n"), "{held:?}");
+            assert_eq!(without_hold(&held), Some(orig));
+        }
+        assert_eq!(without_hold("update_initramfs=yes\n"), None);
+    }
+
+    /// dpkg.log of `apt-get install --reinstall udev linux-image-<new>` with the trigger held, Ubuntu 22.04.
+    const HELD_22_04: &str = "\
+2026-12-09 18:44:59 upgrade udev:amd64 249.11-0ubuntu3.23 249.11-0ubuntu3.23
+2026-12-09 18:44:59 status triggers-pending initramfs-tools:all 0.140ubuntu13.5
+2026-12-09 18:44:59 status half-configured udev:amd64 249.11-0ubuntu3.23
+2026-12-09 18:44:59 status unpacked udev:amd64 249.11-0ubuntu3.23
+2026-12-09 18:44:59 status half-installed udev:amd64 249.11-0ubuntu3.23
+2026-12-09 18:44:59 status unpacked udev:amd64 249.11-0ubuntu3.23
+2026-12-09 18:44:59 install linux-modules-5.15.0-208-generic:amd64 <none> 5.15.0-208.218
+2026-12-09 18:44:59 status half-installed linux-modules-5.15.0-208-generic:amd64 5.15.0-208.218
+2026-12-09 18:44:59 status unpacked linux-modules-5.15.0-208-generic:amd64 5.15.0-208.218
+2026-12-09 18:44:59 install linux-image-5.15.0-208-generic:amd64 <none> 5.15.0-208.218
+2026-12-09 18:44:59 status half-installed linux-image-5.15.0-208-generic:amd64 5.15.0-208.218
+2026-12-09 18:45:00 status unpacked linux-image-5.15.0-208-generic:amd64 5.15.0-208.218
+2026-12-09 18:45:00 configure udev:amd64 249.11-0ubuntu3.23 <none>
+2026-12-09 18:45:00 status unpacked udev:amd64 249.11-0ubuntu3.23
+2026-12-09 18:45:00 status half-configured udev:amd64 249.11-0ubuntu3.23
+2026-12-09 18:45:00 status installed udev:amd64 249.11-0ubuntu3.23
+2026-12-09 18:45:00 configure linux-image-5.15.0-208-generic:amd64 5.15.0-208.218 <none>
+2026-12-09 18:45:00 status unpacked linux-image-5.15.0-208-generic:amd64 5.15.0-208.218
+2026-12-09 18:45:00 status half-configured linux-image-5.15.0-208-generic:amd64 5.15.0-208.218
+2026-12-09 18:45:01 status installed linux-image-5.15.0-208-generic:amd64 5.15.0-208.218
+2026-12-09 18:45:01 status triggers-pending linux-image-5.15.0-208-generic:amd64 5.15.0-208.218
+2026-12-09 18:45:01 trigproc initramfs-tools:all 0.140ubuntu13.5 <none>
+2026-12-09 18:45:01 status half-configured initramfs-tools:all 0.140ubuntu13.5
+2026-12-09 18:45:01 status installed initramfs-tools:all 0.140ubuntu13.5
+2026-12-09 18:45:01 trigproc linux-image-5.15.0-208-generic:amd64 5.15.0-208.218 <none>
+2026-12-09 18:45:01 status half-configured linux-image-5.15.0-208-generic:amd64 5.15.0-208.218
+2026-12-09 18:45:03 status installed linux-image-5.15.0-208-generic:amd64 5.15.0-208.218
+";
+
+    /// The same run on Ubuntu 24.04 (dpkg configures the modules before udev there).
+    const HELD_24_04: &str = "\
+2026-12-09 18:45:43 upgrade udev:amd64 255.4-1ubuntu8.19 255.4-1ubuntu8.19
+2026-12-09 18:45:43 status unpacked udev:amd64 255.4-1ubuntu8.19
+2026-12-09 18:45:43 install linux-image-6.8.0-155-generic:amd64 <none> 6.8.0-155.155
+2026-12-09 18:45:43 status unpacked linux-image-6.8.0-155-generic:amd64 6.8.0-155.155
+2026-12-09 18:45:43 configure linux-modules-6.8.0-155-generic:amd64 6.8.0-155.155 <none>
+2026-12-09 18:45:44 status installed linux-modules-6.8.0-155-generic:amd64 6.8.0-155.155
+2026-12-09 18:45:44 configure udev:amd64 255.4-1ubuntu8.19 <none>
+2026-12-09 18:45:44 status half-configured udev:amd64 255.4-1ubuntu8.19
+2026-12-09 18:45:44 status installed udev:amd64 255.4-1ubuntu8.19
+2026-12-09 18:45:44 configure linux-image-6.8.0-155-generic:amd64 6.8.0-155.155 <none>
+2026-12-09 18:45:44 status installed linux-image-6.8.0-155-generic:amd64 6.8.0-155.155
+2026-12-09 18:45:44 trigproc initramfs-tools:all 0.142ubuntu25.8 <none>
+2026-12-09 18:45:44 status installed initramfs-tools:all 0.142ubuntu25.8
+2026-12-09 18:45:44 trigproc linux-image-6.8.0-155-generic:amd64 6.8.0-155.155 <none>
+2026-12-09 18:45:46 status installed linux-image-6.8.0-155-generic:amd64 6.8.0-155.155
+";
+
+    fn udev(p: &str) -> bool { p == "udev" }
+
+    #[test]
+    fn an_initrd_built_after_udev_was_configured_is_fresh() {
+        assert!(!initrd_may_be_stale(HELD_22_04, udev));
+        assert!(!initrd_may_be_stale(HELD_24_04, udev));
+    }
+
+    #[test]
+    fn an_activator_changed_after_the_kernel_hook_makes_it_stale() {
+        let late = format!("{HELD_22_04}2026-12-09 18:45:04 configure kmod:amd64 29-1ubuntu1 <none>\n");
+        assert!(initrd_may_be_stale(&late, |p| p == "kmod"));
+        let removed = format!("{HELD_24_04}2026-12-09 18:45:47 remove cryptsetup-initramfs:all 2:2.7.0 <none>\n");
+        assert!(initrd_may_be_stale(&removed, |p| p == "cryptsetup-initramfs"));
+    }
+
+    #[test]
+    fn an_activator_without_any_kernel_hook_makes_it_stale() {
+        let no_kernel: String = HELD_22_04.lines().filter(|l| !l.contains("trigproc linux-image")).map(|l| format!("{l}\n")).collect();
+        assert!(initrd_may_be_stale(&no_kernel, udev));
+    }
+
+    #[test]
+    fn without_an_activator_nothing_is_stale() {
+        assert!(!initrd_may_be_stale(HELD_22_04, |_| false));
+        assert!(!initrd_may_be_stale("", udev));
+    }
+
+    #[test]
+    fn only_file_changing_dpkg_events_name_a_package() {
+        assert_eq!(changed_pkg("2026-12-09 18:45:00 configure udev:amd64 249.11 <none>"), Some("udev"));
+        assert_eq!(changed_pkg("2026-12-09 18:45:00 status unpacked linux-image-5.15.0-208-generic:amd64 5.15.0-208.218"), Some("linux-image-5.15.0-208-generic"));
+        for l in ["2026-12-09 18:45:01 trigproc initramfs-tools:all 0.140ubuntu13.5 <none>", "2026-12-09 18:45:01 status installed udev:amd64 249.11",
+            "2026-12-09 18:45:01 status triggers-pending initramfs-tools:all 0.140", "2026-12-09 18:44:59 startup packages configure", "garbage"] {
+            assert_eq!(changed_pkg(l), None, "{l}");
         }
     }
 }
