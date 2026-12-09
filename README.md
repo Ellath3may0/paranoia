@@ -37,7 +37,7 @@ A Linux hardening, audit and cleanup tool for Ubuntu, written in Rust. It is a p
 |---|---|---|
 | `.deb` | `sudo apt install ./paranoia_*.deb`, then `sudo paranoia` (postinst only prints a reminder, because dpkg holds the package lock during install) | No |
 | Tarball | `tar xzf paranoia.tar.gz && sudo ./paranoia` | No |
-| Installer script | `sudo sh packaging/install.sh [-- flags]` (runs the `paranoia` binary next to it, or `PARANOIA_BIN`) | No |
+| Installer script | `sudo sh packaging/install.sh [-- flags]` (runs the `paranoia` binary next to it; for another binary use `sudo PARANOIA_BIN=/path/to/paranoia sh packaging/install.sh`, since sudo drops variables exported beforehand) | No |
 | Bare binary | `chmod +x paranoia && sudo ./paranoia` | Yes |
 
 No OS runs a downloaded file by itself, and a bare download has no exec bit. The `.deb`, tarball and installer script all avoid the `chmod` step.
