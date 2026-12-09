@@ -23,6 +23,7 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- An immutable or append-only attribute that could not be cleared was not reported, so later writes to that path failed without explanation. The `immutable` step now lists such paths as a finding.
 - Package verification treated a missing or empty md5sums file as clean, so deleting it hid any tampering. Such a package is now reported (and reinstalled where the step reinstalls tampered packages) if it ships a regular file that is not a conffile. A stock Ubuntu 22.04 or 24.04 system has none.
 - The apt source check took the host from anywhere in the URL: `http://evil.example/x@archive.ubuntu.com/` counted as an Ubuntu mirror. `host_of` now reads the host from the authority only, and unwraps bracketed IPv6 addresses.
 - `Ctx::reindex` and `is_owned` recover a poisoned index lock instead of panicking.

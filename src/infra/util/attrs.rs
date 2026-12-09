@@ -21,6 +21,23 @@ static CLEARED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new()
 /// Everything that was immutable/append-only and got cleared (excluding files paranoia locks itself).
 pub fn cleared() -> Vec<String> { CLEARED.lock().map(|g| g.clone()).unwrap_or_default() }
 
+/// Paths whose +i/+a [`clear_immutable`] could not clear, with the flags (`/x (+i)`), in order.
+static CLEAR_FAILED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Every path whose immutable/append-only attribute could not be cleared, so writes to it will fail.
+pub fn clear_failed() -> Vec<String> { CLEAR_FAILED.lock().map(|g| g.clone()).unwrap_or_default() }
+
+/// What [`clear_immutable`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Clear {
+    /// Neither +i nor +a was set (or the flags could not be read: unsupported filesystem, unopenable path).
+    Nothing,
+    /// They were cleared; holds the old flags.
+    Cleared(u32),
+    /// They are set and clearing them failed (recorded in [`clear_failed`]).
+    Failed,
+}
+
 /// Files paranoia itself makes immutable on purpose, so clearing them is not news.
 pub fn is_own_locked(p: &str) -> bool { p == "/etc/hosts" || p == "/etc/resolv.conf" || crate::config::BASELINE_COPIES.contains(&p) }
 
@@ -47,18 +64,18 @@ pub fn set_flags(path: &str, fl: u32) -> bool {
     with_fd(path, |fd| { let mut v = fl as libc::c_long; unsafe { libc::ioctl(fd, FS_IOC_SETFLAGS as _, &mut v as *mut libc::c_long) == 0 } }).unwrap_or(false)
 }
 
-/// Clear +i and +a. Returns the old flags if something was cleared, and records it (unless it is one of our own locks).
-///
-/// `None` means nothing needed clearing or clearing failed (the two cases are not distinguished).
-pub fn clear_immutable(path: &str) -> Option<u32> {
-    let f = get_flags(path)?;
-    if f & (FS_IMMUTABLE_FL | FS_APPEND_FL) == 0 { return None; }
-    if !set_flags(path, f & !(FS_IMMUTABLE_FL | FS_APPEND_FL)) { return None; }
-    if !is_own_locked(path) {
-        let tag = format!("{path} ({}{})", if f & FS_IMMUTABLE_FL != 0 { "+i" } else { "" }, if f & FS_APPEND_FL != 0 { "+a" } else { "" });
-        if let Ok(mut g) = CLEARED.lock() { g.push(tag); }
+/// Clear +i and +a. A clear is recorded in [`cleared`] (unless it is one of our own locks), a failure in
+/// [`clear_failed`].
+pub fn clear_immutable(path: &str) -> Clear {
+    let Some(f) = get_flags(path) else { return Clear::Nothing };
+    if f & (FS_IMMUTABLE_FL | FS_APPEND_FL) == 0 { return Clear::Nothing; }
+    let tag = format!("{path} ({}{})", if f & FS_IMMUTABLE_FL != 0 { "+i" } else { "" }, if f & FS_APPEND_FL != 0 { "+a" } else { "" });
+    if !set_flags(path, f & !(FS_IMMUTABLE_FL | FS_APPEND_FL)) {
+        if let Ok(mut g) = CLEAR_FAILED.lock() { g.push(tag); }
+        return Clear::Failed;
     }
-    Some(f)
+    if !is_own_locked(path) { if let Ok(mut g) = CLEARED.lock() { g.push(tag); } }
+    Clear::Cleared(f)
 }
 
 /// Set (immutable=true) or clear the immutable bit. Clearing also drops +a and is recorded.
