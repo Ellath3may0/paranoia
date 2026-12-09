@@ -61,15 +61,12 @@ Roughly in priority order.
 Found by reading the code while documenting it. None of these has been seen to cause a failed run. Verify before
 fixing.
 
-- `steps::audit`: `authorized_keys` filter `uid == 0 || (login_shell && uid >= 1000) || login_shell` reduces to `uid == 0 || login_shell`.
 - `steps::misc::memory_only`: runs `dpkg -S` once per suspect process, and kills unpackaged processes running from the temp directories. This is intended but aggressive.
 - `steps::preflight::pam_and_login`: reports legitimately diverted files in the PAM module directories as findings.
 - `infra::vlog::end`: a helper thread that calls `begin` and `end` with the same step name clears the main thread's live activity line.
 - `infra::util::attrs::clear_immutable`: returns `None` both when there was nothing to clear and when clearing failed.
-- `infra::util::text`: `host_of` cuts bracketed IPv6 hosts at the first `:`. `is_fqdn` rejects uppercase letters.
-- `system::pkg`: `verify` treats a package with no md5sums file as clean. `tampered` returns every bad file per package although its old docs said "first few".
+- `system::pkg`: `verify` treats a package with no md5sums file as clean.
 - `system::boot::stomp_signs`: the "zero nanoseconds" check also fires on filesystems that store whole-second timestamps. Its callers only use it on files paranoia generates.
-- `ctx::Ctx`: `reindex` and `is_owned` unwrap their `RwLock` and would panic if it were poisoned.
 - `config`: `PURGE_PACKAGES` and `REMOTE_UNITS` include services some labs need (`samba`, `openvpn`, `snmpd`, NFS). Review them per site.
 
 ## Decisions already made

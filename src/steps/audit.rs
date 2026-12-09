@@ -68,7 +68,7 @@ fn ssh_config(c: &Ctx, cfg: &HashMap<String, Vec<String>>) {
 fn authorized_keys(c: &Ctx, cfg: &HashMap<String, Vec<String>>) {
     let pats: Vec<String> = cfg.get("authorizedkeysfile").map(|v| v.iter().flat_map(|s| s.split_whitespace().map(String::from).collect::<Vec<_>>()).collect())
         .unwrap_or_else(|| vec![".ssh/authorized_keys".into(), ".ssh/authorized_keys2".into()]);
-    for a in accounts().into_iter().filter(|a| a.uid == 0 || (login_shell(&a.shell) && a.uid >= 1000) || login_shell(&a.shell)) {
+    for a in accounts().into_iter().filter(|a| a.uid == 0 || login_shell(&a.shell)) {
         let mut files: Vec<String> = pats.iter().map(|p| { let p = p.replace("%h", &a.home).replace("%u", &a.name).replace("%%", "%"); if p.starts_with('/') { p } else { format!("{}/{p}", a.home) } }).collect();
         files.push(format!("{}/.ssh/authorized_keys2", a.home));
         files.sort(); files.dedup();

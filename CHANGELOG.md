@@ -23,6 +23,8 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- The apt source check took the host from anywhere in the URL: `http://evil.example/x@archive.ubuntu.com/` counted as an Ubuntu mirror. `host_of` now reads the host from the authority only, and unwraps bracketed IPv6 addresses.
+- `Ctx::reindex` and `is_owned` recover a poisoned index lock instead of panicking.
 - When `apt purge snapd` failed, the `snap` step still held snapd and pinned it to priority -10, which blocked security updates for a snapd that was still installed. Now it warns and leaves both off.
 - `write_file` no longer leaves `<path>.mh.tmp` behind when a write, chmod or rename fails, and a rewritten file keeps its owner and group instead of becoming root's.
 - Packages on hold (`hold ok installed`) or marked for removal were treated as not installed, so a held critical package skipped its md5sums check, and a held remote-access tool or `snapd` went unnoticed. Any package whose files are installed now counts.
