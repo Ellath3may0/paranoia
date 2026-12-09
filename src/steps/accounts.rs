@@ -13,8 +13,10 @@ use std::{collections::HashSet, fs};
 
 /// Step `passwords`: sets the passwords collected in startup phase 4 for the invoking user and for root.
 ///
-/// Each password is taken (and so wiped) from the [`Ctx`]. A missing password or a user name containing `:`
-/// (which would corrupt the `user:password` line given to `chpasswd`) only warns. Always returns `Ok`.
+/// Each password is taken (and so wiped) from the [`Ctx`]. If none was collected (`--no-passwords`, or a run
+/// resumed after phase 4) nothing is set and nothing is warned. With no invoking user only root's password is
+/// set, with a warning. A missing password or a user name containing `:` (which would corrupt the
+/// `user:password` line given to `chpasswd`) only warns. Always returns `Ok`.
 pub fn passwords(c: &Ctx) -> Result<(), String> {
     let set = |user: &str, pw: Option<String>| match pw {
         Some(p) if !user.is_empty() && !user.contains(':') => {
@@ -22,8 +24,11 @@ pub fn passwords(c: &Ctx) -> Result<(), String> {
         }
         _ => c.warn(format!("no password set for '{user}'")),
     };
-    set(&c.user, c.pw_user.lock().unwrap().take());
-    set("root", c.pw_root.lock().unwrap().take());
+    let (user_pw, root_pw) = (c.pw_user.lock().unwrap().take(), c.pw_root.lock().unwrap().take());
+    if user_pw.is_none() && root_pw.is_none() { c.log("no passwords were collected (--no-passwords, or resumed after phase 4): nothing to set"); return Ok(()); }
+    if c.user.is_empty() { c.warn("no invoking user was found (not started through sudo or from a login session): only root's password was set"); }
+    else { set(&c.user, user_pw); }
+    set("root", root_pw);
     Ok(())
 }
 
