@@ -33,6 +33,22 @@ sudo ./paranoia --no-apt --no-passwords     # first run: no package or password 
   - Use the body to say *why*, especially for anything that changes what the tool does to a machine.
 - Keep commits focused. A behaviour change and a refactor belong in separate commits.
 
+### Workflow: branch, commits, merge, delete
+
+Every change goes through its own short-lived branch. Nothing is committed to `main` directly.
+
+1. Start from an up-to-date `main` and create one branch per fix or feature:
+   `git switch main && git pull --ff-only && git switch -c fix/<what>`.
+2. Commit the work to that branch, following the commit rules above.
+3. Run the checks in [Before you commit](#before-you-commit) on the branch. All three CI jobs must pass.
+4. Merge into `main` with a merge commit, so the history keeps one `Merge branch '…'` commit per change:
+   `git switch main && git merge --no-ff fix/<what>`.
+5. Delete the branch as soon as it is merged: `git branch -d fix/<what>`, and
+   `git push origin --delete fix/<what>` if it was pushed.
+
+Do not leave stale branches behind. A branch whose work is merged or abandoned is deleted, so the branch list
+only ever shows work in progress.
+
 ## Code layout rules
 
 - Respect the layers in `src/lib.rs`. `steps` may use `system`, `infra`, `ctx` and `config`. `infra` must not
