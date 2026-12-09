@@ -8,6 +8,7 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- `write_file` no longer follows a symlink planted at its predictable temp path (`<path>.mh.tmp`). Before, a link such as `/etc/fstab.mh.tmp -> /etc/shadow` made the tool overwrite and chmod the link's target with the new content, then rename the link over the real file. The temp entry is now unlinked and recreated with `O_EXCL | O_NOFOLLOW`, and its mode is set through the open file.
 - `run_in` writes the child's stdin from a helper thread, so a child that never reads it can no longer block past the timeout.
 - `persistence` rebuilds the ownership index first, so files from packages installed during the run are not flagged as unpackaged.
 - `/etc/resolv.conf` is replaced atomically instead of being removed first.

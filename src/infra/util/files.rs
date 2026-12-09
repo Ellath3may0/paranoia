@@ -43,19 +43,29 @@ pub fn walk(dir: &str) -> Vec<PathBuf> {
 /// Atomic-ish write: temp file in same dir then rename. Clears immutable first.
 ///
 /// Side effects: clears +i/+a on the target, its parent directory and the temp file (recorded by
-/// [`super::attrs::cleared`]); writes `<path>.mh.tmp`, sets its permissions to `mode`, renames over `path`.
-/// The new file is owned by the current user (the old owner is not preserved).
+/// [`super::attrs::cleared`]); removes whatever already sits at `<path>.mh.tmp`, creates it fresh, sets its
+/// permissions to `mode` and renames it over `path`. The new file is owned by the current user (the old owner
+/// is not preserved).
+///
+/// The temp name is predictable, so an attacker can plant a symlink there (`/etc/fstab.mh.tmp -> /etc/shadow`).
+/// Writing through it would overwrite and chmod the symlink's target, then rename the symlink over `path`. So
+/// the old entry is unlinked (never followed) and the new one is opened with `O_CREAT | O_EXCL | O_NOFOLLOW`. If
+/// something is re-planted between the two calls, the open fails instead of following it. The mode is set
+/// through the open file descriptor, never by path.
 ///
 /// # Errors
-/// Any I/O error from write, chmod or rename. The temp file may be left behind on failure.
+/// Any I/O error from create, write, chmod or rename. The temp file may be left behind on failure.
 pub fn write_file(path: &str, data: &str, mode: u32) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
+    use std::{io::Write, os::unix::fs::{OpenOptionsExt, PermissionsExt}};
     chattr(path, false);
     if let Some(d) = std::path::Path::new(path).parent() { chattr(&d.to_string_lossy(), false); } // an immutable dir blocks create/rename
     let tmp = format!("{path}.mh.tmp");
-    chattr(&tmp, false);
-    fs::write(&tmp, data)?;
-    fs::set_permissions(&tmp, fs::Permissions::from_mode(mode))?;
+    chattr(&tmp, false); // O_NOFOLLOW: a symlink's target is not touched
+    match fs::remove_file(&tmp) { Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e), _ => {} }
+    let mut f = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC).open(&tmp)?;
+    f.write_all(data.as_bytes())?;
+    f.set_permissions(fs::Permissions::from_mode(mode))?;
+    drop(f);
     fs::rename(&tmp, path)
 }
 
@@ -88,5 +98,48 @@ pub fn visit_xdev(root: &str, f: &mut dyn FnMut(&std::path::Path, &fs::Metadata)
             f(&p, &m);
             if m.is_dir() { stack.push(p); }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    /// A fresh empty directory under the system temp dir, unique per test.
+    fn scratch(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("paranoia-files-test-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn write_file_replaces_the_target_with_a_regular_file_of_the_given_mode() {
+        let d = scratch("plain");
+        let p = d.join("conf");
+        fs::write(&p, "old\n").unwrap();
+        write_file(p.to_str().unwrap(), "new\n", 0o640).unwrap();
+        let m = fs::symlink_metadata(&p).unwrap();
+        assert!(m.file_type().is_file());
+        assert_eq!(m.permissions().mode() & 0o7777, 0o640);
+        assert_eq!(fs::read_to_string(&p).unwrap(), "new\n");
+        assert!(!d.join("conf.mh.tmp").exists());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_symlink_planted_at_the_temp_path_is_not_followed() {
+        let d = scratch("symlink");
+        let (p, victim) = (d.join("fstab"), d.join("shadow"));
+        fs::write(&victim, "root:secret\n").unwrap();
+        fs::set_permissions(&victim, fs::Permissions::from_mode(0o600)).unwrap();
+        symlink(&victim, d.join("fstab.mh.tmp")).unwrap();
+        write_file(p.to_str().unwrap(), "proc /proc proc defaults 0 0\n", 0o644).unwrap();
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "root:secret\n", "the symlink target was overwritten");
+        assert_eq!(fs::metadata(&victim).unwrap().permissions().mode() & 0o7777, 0o600, "the symlink target was chmodded");
+        assert!(fs::symlink_metadata(&p).unwrap().file_type().is_file(), "the target became a symlink");
+        assert_eq!(fs::read_to_string(&p).unwrap(), "proc /proc proc defaults 0 0\n");
+        let _ = fs::remove_dir_all(&d);
     }
 }
