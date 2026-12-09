@@ -47,7 +47,12 @@ pub fn lpe(c: &Ctx) -> Result<(), String> {
         match block_state(m, &cmd::run("modprobe", &["-n", "-v", m]).text) {
             Block::Ours => {}
             Block::Other(how) => c.log(&format!("KERNEL-LPE: {m} is already blocked by another install rule ({how}); ours is a backup")),
-            Block::Open(why) => unblocked.push(format!("{m} (modprobe -n -v: {why})")),
+            Block::Open(why) => {
+                let seen = config_mentions(m, 6);
+                let conf = if seen.is_empty() { "no modprobe.d file mentions it".to_string() } else { seen.join(" | ") };
+                let state = if loaded().iter().any(|l| module_key(l) == module_key(m)) { "loaded" } else { "not loaded" };
+                unblocked.push(format!("{m} (modprobe -n -v: {why}; {state}; modprobe.d: {conf})"));
+            }
         }
     }
     for f in ["/sys/module/kvm_intel/parameters/nested", "/sys/module/kvm_amd/parameters/nested"] {
@@ -106,6 +111,32 @@ fn module_of(path: &str) -> String {
 
 /// A module name with `-` replaced by `_`, which is how kmod treats them.
 fn module_key(name: &str) -> String { name.replace('-', "_") }
+/// Directories `modprobe` reads its configuration from.
+const MODPROBE_DIRS: [&str; 4] = ["/etc/modprobe.d", "/run/modprobe.d", "/lib/modprobe.d", "/usr/lib/modprobe.d"];
+
+/// True if a modprobe configuration line names `module` as one of its words (`-` and `_` are the same).
+/// Comment lines never count.
+fn mentions_module(line: &str, module: &str) -> bool {
+    let l = line.trim();
+    !l.starts_with('#') && l.split_whitespace().any(|w| module_key(w) == module_key(module))
+}
+
+/// Lines of the modprobe configuration that mention `module`, as `path:line: text`, at most `max` of them.
+///
+/// Used to explain a failed block check: it shows whether our own rule was read at all and whether another file
+/// says something about the same module.
+fn config_mentions(module: &str, max: usize) -> Vec<String> {
+    let mut out = vec![];
+    for d in MODPROBE_DIRS {
+        for f in util::files_in(d) {
+            if f.extension().is_none_or(|e| e != "conf") { continue; }
+            for (i, l) in util::read(&f.to_string_lossy()).lines().enumerate() {
+                if mentions_module(l, module) && out.len() < max { out.push(format!("{}:{}: {}", f.display(), i + 1, l.trim())); }
+            }
+        }
+    }
+    out
+}
 /// True if a postfix `mynetworks` value contains `0.0.0.0/0`, `::/0` or an IPv4 prefix shorter than /16,
 /// meaning almost anyone may relay mail.
 fn broad_net(s: &str) -> bool {
@@ -239,6 +270,16 @@ mod tests {
         assert_eq!(block_state("snd-foo", "insmod /m/snd_foo.ko.zst\n"), Block::Open("insmod /m/snd_foo.ko.zst".into()));
         assert_eq!(module_of("/lib/modules/6.1/kernel/sound/snd-foo.ko.xz"), "snd_foo");
         assert_eq!(module_key("a-b_c"), "a_b_c");
+    }
+
+    #[test]
+    fn a_config_line_mentions_a_module_by_whole_word() {
+        assert!(mentions_module("install ksmbd /bin/false", "ksmbd"));
+        assert!(mentions_module("  blacklist ksmbd", "ksmbd"));
+        assert!(mentions_module("softdep snd-foo pre: bar", "snd_foo"));
+        assert!(!mentions_module("install ksmbd-tools /bin/true", "ksmbd"));
+        assert!(!mentions_module("# install ksmbd /bin/false", "ksmbd"));
+        assert!(!mentions_module("", "ksmbd"));
     }
 
     #[test]
