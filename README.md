@@ -121,6 +121,8 @@ cargo build --release   # target/x86_64-unknown-linux-musl/release/paranoia
 ./build.sh              # binary, tarball, SHA256SUMS and .deb in dist/ (uses cargo-deb)
 ```
 
+Releases on GitHub are built the same way, automatically, whenever the version in `Cargo.toml` changes on `main` (see [CONTRIBUTING.md](CONTRIBUTING.md#releases)).
+
 ## Project layout
 
 One crate, split into a library and a thin binary. Modules are grouped into layers; a layer only uses the ones below it. See [docs/architecture.md](docs/architecture.md) for the reasoning.
@@ -131,6 +133,8 @@ paranoia/
   build.sh                         release build and packaging
   ci-docker.sh                     runs the CI checks in Docker containers
   ci/smoke-run.sh                  full --no-apt --no-passwords run in a throwaway Ubuntu 22.04 container
+  ci/release-info.sh               decides whether a push releases, writes the release notes
+  .github/workflows/               ci.yml (every check), release.yml (a release per version bump)
   packaging/                       postinst (prints a reminder), install.sh (runs a local binary)
   docs/                            architecture.md, megascript-comparison.md
   ROADMAP.md, CONTRIBUTING.md, CHANGELOG.md
