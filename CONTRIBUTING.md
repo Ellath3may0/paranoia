@@ -91,8 +91,9 @@ only ever shows work in progress.
 
 ## Tests
 
-The crate uses Unix-only APIs, so tests only run on Linux (WSL works). The repository's `.cargo/config.toml`
-selects the musl target and static linking, so override both when you run tests with the host toolchain:
+The crate uses Unix-only APIs, so tests only run on Linux. On Windows or macOS, run them in Docker (see
+[Running the checks in Docker](#running-the-checks-in-docker)). The repository's `.cargo/config.toml` selects
+the musl target and static linking, so override both when you run tests with the host toolchain:
 
 ```bash
 RUSTFLAGS='-C debuginfo=0' cargo test --target x86_64-unknown-linux-gnu
@@ -112,6 +113,24 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --document-private-items
 These are the same checks CI runs (`.github/workflows/ci.yml`): clippy and rustdoc on the musl target, unit tests
 on the host target, and a static musl release build with a `--version` smoke test. A pull request needs all
 three jobs green.
+
+### Running the checks in Docker
+
+`./ci-docker.sh` runs all three CI jobs in a Linux container. It works the same on Linux, macOS and Windows
+(Git Bash, with Docker Desktop running), and it is the way to run the tests off Linux:
+
+```bash
+./ci-docker.sh       # prints ok or FAILED per check, exits non-zero if any check failed
+```
+
+- It checks the working tree as it is, uncommitted changes included. The tree is copied into the container,
+  so the script never writes to your checkout or its `target/`.
+- The image (`paranoia-ci`) is `rust:1-bookworm` with the musl target and clippy added, close to the
+  `ubuntu-latest` + stable toolchain that CI uses. The script rebuilds it on each run, which is quick once
+  cached.
+- Builds are cached in the Docker volumes `paranoia-cargo-registry`, `paranoia-target` and
+  `paranoia-target-test`. To start clean, run `docker volume rm` on those three volumes.
+- Run the script on the branch before you merge it, as step 3 of the workflow above asks.
 
 `cargo fmt` is deliberately not enforced. The code uses a dense one-statement-per-line style that rustfmt
 would rewrite wholesale, so match the surrounding code instead.
