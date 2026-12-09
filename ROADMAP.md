@@ -6,7 +6,7 @@ Status of the project and what is planned. For how the code is organised, see
 ## Status
 
 The tool has been run end to end on an Ubuntu 22.04 VM (kernel 5.15). Ubuntu 24.04 has not been tested.
-There are 76 unit tests (step-graph validation, invoking-user selection, `/dev/shm` handling, command execution,
+There are 86 unit tests (step-graph validation, invoking-user selection, `/dev/shm` handling, command execution,
 argument parsing, boot-parameter stripping, initrd comparison, sysctl file ordering, module block checks). They cover the pure logic and the command runner only: nothing yet exercises the steps against a real system. Tests run on Linux, see
 [CONTRIBUTING.md](CONTRIBUTING.md#tests).
 
@@ -34,11 +34,11 @@ Roughly in priority order.
 
 - [ ] Full run on Ubuntu 24.04, and a repeat of 22.04 with the current build
 - [ ] Use the `slow:` lines from a full run to find what still dominates the `upgrade` step (download, unpack, or initramfs triggers)
-- [ ] Re-run on the 22.04 VM and confirm `KERNEL-LPE: block check FAILED for: ksmbd` is gone. The likely cause was another tool's `install ksmbd ...` rule sorting before ours, which kmod prefers; the check now accepts that and, if it still fails, prints what `modprobe -n -v` said.
+- [ ] Re-run on the 22.04 VM and confirm `KERNEL-LPE: block check FAILED for: ksmbd` is gone. The cause was kmod 29 ignoring `install` for modules with softdeps (now handled with `alias ksmbd off`).
 
 ### Quality
 
-- [x] Unit tests for the step graph, `pick_user`, the `/dev/shm` helpers, `cmd`, argument parsing, `strip_params`, the initrd candidate paths, the module block check, the sysctl file name, apt simulation parsing and the upgrade target list (76 tests)
+- [x] Unit tests for the step graph, `pick_user`, the `/dev/shm` helpers, `cmd`, argument parsing, `strip_params`, the initrd candidate paths, the module block check, the sysctl file name, apt simulation parsing and the upgrade target list (86 tests)
 - [x] A CI workflow (clippy and rustdoc with warnings denied, tests, musl release build). `cargo fmt --check` is deliberately not part of it, see [CONTRIBUTING.md](CONTRIBUTING.md#before-you-commit).
 - [ ] More unit tests for the remaining pure logic: `host_of`, `is_fqdn`, baseline parsing and voting, `stomp_signs`
 - [ ] A VM or container based smoke test of `--no-apt --no-passwords`
