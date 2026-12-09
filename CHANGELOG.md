@@ -6,6 +6,8 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-09
+
 ### Added
 
 - A release workflow: when a push to `main` changes the version in `Cargo.toml`, it runs every CI job, builds with `./build.sh`, tags `vX.Y.Z` and publishes a GitHub release with the binary, tarball, `.deb` and `SHA256SUMS`, using the version's `CHANGELOG.md` section as the notes.
@@ -21,7 +23,7 @@ All notable changes to this project are recorded here. The format follows
 - `slow:` lines are now `slow[step]:` and show the apt verb and packages instead of the fixed option prefix.
 - `SCHED_SCORED` is now `SCORED_PACKAGES`, since both `purge` and `schedulers` use it.
 - `SCORED_SNAP_REGEX` is now `SCORED_SNAP_NAMES` (the values were always plain substrings).
-- Unit tests grew from 22 to 95.
+- Unit tests grew from 22 to 114.
 - The security upgrade builds each initrd once. When it installs a new kernel, it holds the initramfs-tools trigger for the apt call (`update_initramfs=no` in `update-initramfs.conf`, removed afterwards byte for byte). Before, a `udev` or `kmod` update in the same run activated the trigger, which on Ubuntu 22.04 rebuilt the running kernel's initrd for nothing. That also broke its baseline entry, so the next run warned about it and rebuilt every initrd. If a package that feeds the initramfs changed after the new kernel's initrd was built, `/var/log/dpkg.log` shows it and the newest initrd is rebuilt once. A hold left by an interrupted run is removed by the next `bootloader` step.
 - Initrds that the security upgrade rebuilt in place are now recorded in the boot baseline, like new kernels' initrds already were, if they matched the baseline before the upgrade.
 
@@ -110,5 +112,7 @@ All notable changes to this project are recorded here. The format follows
 Earlier changes (phased re-execution, the live progress display, `--verbose`, immutable-attribute handling) are in
 the git history before `bdde354`.
 
-[0.5.0]: https://github.com/Ellath3may0/paranoia/compare/bdde354...main
+[Unreleased]: https://github.com/Ellath3may0/paranoia/compare/v0.6.0...main
+[0.6.0]: https://github.com/Ellath3may0/paranoia/compare/810912e...v0.6.0
+[0.5.0]: https://github.com/Ellath3may0/paranoia/compare/bdde354...810912e
 [0.4.0]: https://github.com/Ellath3may0/paranoia/commits/bdde354
