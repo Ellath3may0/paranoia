@@ -66,7 +66,13 @@ pub fn run(mut o: Options) {
         if !steps::preflight::run(&ctx) { println!("Aborted before password entry."); exit(1); }
     }
     if from <= 4 && !o.no_pw {
-        let (u, r) = if o.pw_fd >= 0 { prompt::from_fd(o.pw_fd) } else { (prompt::new_password(&ctx.user), prompt::new_password("root")) };
+        let (u, r) = if o.pw_fd >= 0 { prompt::from_fd(o.pw_fd) } else {
+            let u = if ctx.user.is_empty() {
+                println!("No invoking user found (not started through sudo or from a login session): only root's password will be set.");
+                Some(String::new()) // never used: the passwords step skips an empty user name
+            } else { prompt::new_password(&ctx.user) };
+            (u, prompt::new_password("root"))
+        };
         if u.is_none() || r.is_none() { eprintln!("No tty for password prompts (use --passwords-fd=N or --no-passwords)."); exit(1); }
         *ctx.pw_user.lock().unwrap() = u;
         *ctx.pw_root.lock().unwrap() = r;
