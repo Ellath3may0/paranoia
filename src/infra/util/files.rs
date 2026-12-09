@@ -54,19 +54,29 @@ pub fn walk(dir: &str) -> Vec<PathBuf> {
 /// through the open file descriptor, never by path.
 ///
 /// # Errors
-/// Any I/O error from create, write, chmod or rename. The temp file may be left behind on failure.
+/// Any I/O error from create, write, chown, chmod or rename. The temp file is removed on failure, and `path` is
+/// then unchanged. If `path` was a regular file, the new one keeps its owner and group.
 pub fn write_file(path: &str, data: &str, mode: u32) -> std::io::Result<()> {
-    use std::{io::Write, os::unix::fs::{OpenOptionsExt, PermissionsExt}};
+    use std::{io::Write, os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt}};
     chattr(path, false);
     if let Some(d) = std::path::Path::new(path).parent() { chattr(&d.to_string_lossy(), false); } // an immutable dir blocks create/rename
     let tmp = format!("{path}.mh.tmp");
     chattr(&tmp, false); // O_NOFOLLOW: a symlink's target is not touched
     match fs::remove_file(&tmp) { Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e), _ => {} }
-    let mut f = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC).open(&tmp)?;
-    f.write_all(data.as_bytes())?;
-    f.set_permissions(fs::Permissions::from_mode(mode))?;
-    drop(f);
-    fs::rename(&tmp, path)
+    // the replacement keeps the owner of a regular file it replaces (a root-run rewrite must not take ownership)
+    let owner = fs::symlink_metadata(path).ok().filter(|m| m.file_type().is_file()).map(|m| (m.uid(), m.gid()));
+    let f = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC).open(&tmp)?;
+    let r = (|| {
+        let mut f = f;
+        f.write_all(data.as_bytes())?;
+        // chown before chmod: chown clears setuid/setgid bits
+        if let Some((u, g)) = owner { std::os::unix::fs::fchown(&f, Some(u), Some(g))?; }
+        f.set_permissions(fs::Permissions::from_mode(mode))?;
+        drop(f);
+        fs::rename(&tmp, path)
+    })();
+    if r.is_err() { let _ = fs::remove_file(&tmp); }
+    r
 }
 
 /// `lchown(2)` on `path` (does not follow a final symlink). Pass [`NOID`] to leave uid or gid unchanged.
@@ -104,7 +114,7 @@ pub fn visit_xdev(root: &str, f: &mut dyn FnMut(&std::path::Path, &fs::Metadata)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::{symlink, PermissionsExt};
+    use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
 
     /// A fresh empty directory under the system temp dir, unique per test.
     fn scratch(name: &str) -> PathBuf {
@@ -125,6 +135,30 @@ mod tests {
         assert_eq!(m.permissions().mode() & 0o7777, 0o640);
         assert_eq!(fs::read_to_string(&p).unwrap(), "new\n");
         assert!(!d.join("conf.mh.tmp").exists());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_failed_rename_leaves_no_temp_file_behind() {
+        let d = scratch("rename-fails");
+        let p = d.join("occupied");
+        fs::create_dir(&p).unwrap();
+        fs::write(p.join("inside"), "x").unwrap(); // rename onto a non-empty directory fails
+        assert!(write_file(p.to_str().unwrap(), "data\n", 0o644).is_err());
+        assert!(!d.join("occupied.mh.tmp").exists(), "temp file left behind");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_replaced_file_keeps_its_owner() {
+        if unsafe { libc::geteuid() } != 0 { return; } // only root can give a file away
+        let d = scratch("owner");
+        let p = d.join("conf");
+        fs::write(&p, "old\n").unwrap();
+        std::os::unix::fs::chown(&p, Some(4321), Some(4322)).unwrap();
+        write_file(p.to_str().unwrap(), "new\n", 0o644).unwrap();
+        let m = fs::metadata(&p).unwrap();
+        assert_eq!((m.uid(), m.gid()), (4321, 4322));
         let _ = fs::remove_dir_all(&d);
     }
 

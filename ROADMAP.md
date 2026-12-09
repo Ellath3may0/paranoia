@@ -66,7 +66,6 @@ fixing.
 - `steps::misc::memory_only`: runs `dpkg -S` once per suspect process, and kills unpackaged processes running from the temp directories. This is intended but aggressive.
 - `steps::preflight::pam_and_login`: reports legitimately diverted files in the PAM module directories as findings.
 - `infra::vlog::end`: a helper thread that calls `begin` and `end` with the same step name clears the main thread's live activity line.
-- `infra::util::files::write_file`: leaves `<path>.mh.tmp` behind if the write, chmod or rename fails, and the new file is owned by the current user rather than the old owner.
 - `infra::util::attrs::clear_immutable`: returns `None` both when there was nothing to clear and when clearing failed.
 - `infra::util::text`: `host_of` cuts bracketed IPv6 hosts at the first `:`. `is_fqdn` rejects uppercase letters.
 - `system::pkg`: `verify` treats a package with no md5sums file as clean. `tampered` returns every bad file per package although its old docs said "first few".
