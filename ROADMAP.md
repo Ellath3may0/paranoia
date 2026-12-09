@@ -69,7 +69,7 @@ fixing.
 - `infra::util::files::write_file`: leaves `<path>.mh.tmp` behind if the write, chmod or rename fails, and the new file is owned by the current user rather than the old owner.
 - `infra::util::attrs::clear_immutable`: returns `None` both when there was nothing to clear and when clearing failed.
 - `infra::util::text`: `host_of` cuts bracketed IPv6 hosts at the first `:`. `is_fqdn` rejects uppercase letters.
-- `system::pkg`: `verify` treats a package with no md5sums file as clean. `installed()` only matches the exact line `Status: install ok installed`. `tampered` returns every bad file per package although its old docs said "first few".
+- `system::pkg`: `verify` treats a package with no md5sums file as clean. `tampered` returns every bad file per package although its old docs said "first few".
 - `system::boot::stomp_signs`: the "zero nanoseconds" check also fires on filesystems that store whole-second timestamps. Its callers only use it on files paranoia generates.
 - `ctx::Ctx`: `reindex` and `is_owned` unwrap their `RwLock` and would panic if it were poisoned.
 - `config`: `PURGE_PACKAGES` and `REMOTE_UNITS` include services some labs need (`samba`, `openvpn`, `snmpd`, NFS). Review them per site.
