@@ -326,7 +326,7 @@ pub fn boot_rebuild(c: &Ctx) {
     // grub.cfg and the initramfs are independent, so do them at the same time
     let step = crate::infra::vlog::current_step();
     let helper = std::thread::scope(|s| {
-        let h = s.spawn(|| { if let Some(n) = &step { crate::infra::vlog::begin(n); } grub(c); crate::infra::vlog::end() });
+        let h = s.spawn(|| { if let Some(n) = &step { crate::infra::vlog::begin(n); } grub(c); crate::infra::vlog::end_helper() });
         initramfs(c);
         h.join().ok()
     });
