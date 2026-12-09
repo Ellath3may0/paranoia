@@ -47,7 +47,7 @@
 //! (all are root-writable, and the immutable bit can be cleared by root) can forge the baseline; only the
 //! offline pin defeats that. Stomp signs catch forged timestamps on files we generated; they cannot prove
 //! a file is clean.
-use crate::{infra::cmd, config as cf, ctx::Ctx, system::pkg, steps::persist, infra::util};
+use crate::{infra::cmd, config as cf, ctx::Ctx, system::pkg, infra::util};
 use std::{collections::BTreeMap, fs, os::unix::fs::MetadataExt, sync::Mutex, time::{SystemTime, UNIX_EPOCH}};
 
 /// `key<TAB>hash` baseline written after a successful rebuild, kept in several places. On load the copies are
@@ -248,9 +248,9 @@ fn install_grub_cfg(src: &str, dst: &str) -> bool {
 /// Unpackaged files in initramfs hook and grub script dirs run as root during every rebuild. The baseline
 /// is trust-on-first-use, so these get reviewed before the first rebuild.
 ///
-/// Delegates to [`crate::steps::persist::unpackaged`] for each of [`cf::BOOT_INPUT_DIRS`]; findings are
+/// Runs [`pkg::unpackaged`] on each of [`cf::BOOT_INPUT_DIRS`]; findings are
 /// reported through the context.
-pub fn audit_boot_inputs(c: &Ctx) { for d in cf::BOOT_INPUT_DIRS { persist::unpackaged(c, d, "boot-input", &[]); } }
+pub fn audit_boot_inputs(c: &Ctx) { for d in cf::BOOT_INPUT_DIRS { pkg::unpackaged(c, d, "boot-input", &[]); } }
 
 /// System files an initrd entry may legitimately have been copied from, or `None` for entries that are not
 /// checked. `rel` is the path inside the unpacked initrd, without a leading `/`.

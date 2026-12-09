@@ -135,6 +135,23 @@ pub fn tampered(pkgs: &[String]) -> Vec<(String, Vec<String>)> {
     out
 }
 
+/// Warns about every non-symlink file under `dir` that no package owns, tagged `PERSIST[tag]`.
+///
+/// Symlinks are skipped because systemd `wants/` and mask links are legitimate. For each hit, up to two
+/// lines starting with one of the `grep` prefixes (e.g. `Exec`) are appended to the message. Used by
+/// [`crate::steps::persist`] and by [`crate::system::boot::audit_boot_inputs`]. It lives in this layer so
+/// `system::boot` can use it without calling up into `steps`.
+pub fn unpackaged(c: &crate::ctx::Ctx, dir: &str, tag: &str, grep: &[&str]) {
+    use crate::infra::util;
+    for p in util::walk(dir) {
+        if std::fs::symlink_metadata(&p).map_or(true, |m| m.file_type().is_symlink()) { continue; } // masks and wants links
+        let s = p.display().to_string();
+        if c.is_owned(&s) { continue; }
+        let hits: Vec<String> = util::read(&s).lines().map(str::trim).filter(|l| grep.iter().any(|g| l.starts_with(g))).take(2).map(String::from).collect();
+        c.warn(format!("PERSIST[{tag}]: unpackaged {s}{}", if hits.is_empty() { String::new() } else { format!(" ({})", hits.join(" | ")) }));
+    }
+}
+
 /// Names of the packages a simulated apt run (`apt-get -s ...`) would remove: the second word of each
 /// `Remv <name> [<version>]` line, or `Purg <name> [<version>]` line. A plain `remove` simulation prints
 /// `Remv`, but `purge` and `autoremove --purge` print `Purg`; reading only `Remv` made every collateral check
