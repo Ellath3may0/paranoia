@@ -16,7 +16,7 @@
 //! 10. [`runner::run_all`] over [`registry::all`] from phase `max(from, 4)`, then [`runner::report`], then
 //!     [`watch::run`] if requested.
 use super::args::Options;
-use crate::{ctx::Ctx, engine::{phases, registry, runner, watch}, infra::{cmd, prompt, vlog}, process, steps};
+use crate::{ctx::Ctx, engine::{phases, registry, runner, watch}, infra::{cmd, prompt, util, vlog}, process, steps};
 use std::process::exit;
 
 /// Runs one full hardening session: startup order, then the parallel step graph, then the optional watch loop.
@@ -51,7 +51,7 @@ pub fn run(mut o: Options) {
     steps::immutable::sweep(&ctx);
     steps::audit::apt_hooks(&ctx);
     cmd::run_t("systemctl", &["stop", "apt-daily.timer", "apt-daily-upgrade.timer", "apt-daily.service", "apt-daily-upgrade.service", "unattended-upgrades.service", "packagekit.service"], 60);
-    let _ = std::fs::write("/etc/apt/apt.conf.d/99-no-retries", "Acquire::Retries \"0\";\n"); // CVE-2026-109518
+    if let Err(e) = util::write_file("/etc/apt/apt.conf.d/99-no-retries", "Acquire::Retries \"0\";\n", 0o644) { ctx.warn(format!("could not write /etc/apt/apt.conf.d/99-no-retries ({e}); apt keeps retrying (CVE-2026-109518)")); }
     if from <= 1 {
         banner(1);
         let _ = steps::network::run(&ctx);
