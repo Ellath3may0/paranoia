@@ -77,7 +77,9 @@ pub fn run(c: &Ctx) -> Result<(), String> {
             let t = util::read(&p);
             if t.contains("PROMPT_COMMAND") {
                 let n: String = t.lines().filter(|l| !l.contains("PROMPT_COMMAND")).map(|l| format!("{l}\n")).collect();
-                let _ = fs::write(&p, n);
+                // write_file replaces a symlink with a regular file instead of writing through it to its target
+                let mode = fs::metadata(&p).map(|m| std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o7777).unwrap_or(0o644);
+                if let Err(e) = util::write_file(&p, &n, mode) { c.warn(format!("could not strip PROMPT_COMMAND from {p} ({e})")); }
             }
         }
         if !c.is_owned(&p) { c.warn(format!("PERSIST: unpackaged /etc/profile.d file: {p}")); }

@@ -136,7 +136,7 @@ pub fn install_fish(c: &Ctx) -> Result<(), String> {
     if let Some(f) = cmd::find("fish") {
         if !util::read("/etc/shells").lines().any(|l| l == f) {
             let mut t = util::read("/etc/shells"); t.push_str(&format!("{f}\n"));
-            let _ = fs::write("/etc/shells", t);
+            if let Err(e) = util::write_file("/etc/shells", &t, 0o644) { c.warn(format!("could not add {f} to /etc/shells ({e}); chsh to fish will fail")); }
         }
     }
     Ok(())

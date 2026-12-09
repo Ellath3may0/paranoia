@@ -80,7 +80,7 @@ pub fn remove_snap(c: &Ctx) -> Result<(), String> {
     let mut dirs: Vec<String> = ["/snap", "/var/snap", "/var/lib/snapd", "/var/cache/snapd", "/root/snap"].iter().map(|s| s.to_string()).collect();
     for e in fs::read_dir("/home").into_iter().flatten().flatten() { dirs.push(format!("{}/snap", e.path().display())); }
     for d in dirs { let _ = fs::remove_dir_all(&d); }
-    let _ = fs::write("/etc/apt/preferences.d/nosnap.pref", "Package: snapd\nPin: release a=*\nPin-Priority: -10\n");
+    if let Err(e) = util::write_file("/etc/apt/preferences.d/nosnap.pref", "Package: snapd\nPin: release a=*\nPin-Priority: -10\n", 0o644) { c.warn(format!("could not write the snapd apt pin ({e}); apt may install snapd again")); }
     for s in &migrated { cmd::run("systemctl", &["restart", s]); }
     if cmd::find("snap").is_some() { c.warn("snap binary still present"); return Err("snap remains".into()); }
     Ok(())

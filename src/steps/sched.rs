@@ -169,7 +169,7 @@ pub fn schedulers(c: &Ctx) -> Result<(), String> {
                     let mut a = vec!["purge"]; a.extend(sp.iter().map(|s| s.as_str()));
                     if !pkg::apt(&a, 0).ok { c.warn(format!("SCHEDULERS: apt purge of {} failed (see main.log)", sp.join(" "))); }
                     if !extras.is_empty() { c.warn(format!("SCHEDULERS: purge also removed: {}", extras.join(" "))); }
-                    let _ = fs::write("/etc/apt/preferences.d/noscheduler.pref", format!("Package: {}\nPin: release a=*\nPin-Priority: -10\n", cf::SCHED_PKGS.join(" ")));
+                    if let Err(e) = util::write_file("/etc/apt/preferences.d/noscheduler.pref", &format!("Package: {}\nPin: release a=*\nPin-Priority: -10\n", cf::SCHED_PKGS.join(" ")), 0o644) { c.warn(format!("SCHEDULERS: could not write the scheduler apt pin ({e}); apt may install them again")); }
                 }
             }
         }
