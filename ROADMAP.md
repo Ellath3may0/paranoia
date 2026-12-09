@@ -63,7 +63,6 @@ fixing.
 
 - `steps::misc::memory_only`: runs `dpkg -S` once per suspect process, and kills unpackaged processes running from the temp directories. This is intended but aggressive.
 - `steps::preflight::pam_and_login`: reports legitimately diverted files in the PAM module directories as findings.
-- `infra::vlog::end`: a helper thread that calls `begin` and `end` with the same step name clears the main thread's live activity line.
 - `system::boot::stomp_signs`: the "zero nanoseconds" check also fires on filesystems that store whole-second timestamps. Its callers only use it on files paranoia generates.
 - `config`: `PURGE_PACKAGES` and `REMOTE_UNITS` include services some labs need (`samba`, `openvpn`, `snmpd`, NFS). Review them per site.
 

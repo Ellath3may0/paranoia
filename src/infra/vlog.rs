@@ -84,7 +84,11 @@ pub fn end() -> StepLog {
     if let Some((n, _)) = &t { clear_activity(n); }
     t.map(|x| x.1).unwrap_or_default()
 }
-/// Fold the log of a helper thread (started with `begin(<same step>)`, finished with `end()`) into this step's log.
+/// Ends a helper thread's step context (started with `begin(<same step>)`) and returns what it collected, for
+/// [`merge`]. Unlike [`end`] it leaves the step's live activity line alone, since the step's own thread is
+/// still running and owns that line.
+pub fn end_helper() -> StepLog { STEP.with(|s| s.borrow_mut().take()).map(|x| x.1).unwrap_or_default() }
+/// Fold the log of a helper thread (started with `begin(<same step>)`, finished with [`end_helper`]) into this step's log.
 ///
 /// No-op if the calling thread has no step context.
 pub fn merge(l: StepLog) {
@@ -134,4 +138,20 @@ pub fn indent(prefix: &str, text: &str, max: usize) -> String {
     let mut out: Vec<String> = l.iter().take(max).map(|x| format!("{prefix}{x}")).collect();
     if l.len() > max { out.push(format!("{prefix}... {} more line(s) in verbose.log", l.len() - max)); }
     out.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_helper_ending_leaves_the_steps_live_line_but_the_step_ending_clears_it() {
+        let step = "vlog-test-helper-end";
+        set_activity(step, "main thread working");
+        std::thread::spawn(move || { begin(step); end_helper() }).join().unwrap();
+        assert_eq!(activity(step).map(|a| a.0).as_deref(), Some("main thread working"));
+        begin(step);
+        end();
+        assert!(activity(step).is_none());
+    }
 }
