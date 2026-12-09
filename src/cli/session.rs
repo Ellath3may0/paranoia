@@ -7,7 +7,8 @@
 //! 3. [`process::identity::invoking_user`] resolves the real user.
 //! 4. If not yet running from a memfd, [`process::memfd::reexec`] (does not return on success).
 //! 5. If the parent is dpkg/apt, force `--no-apt`.
-//! 6. Create [`Ctx`] (work dir), init the verbose log, print notices.
+//! 6. Create [`Ctx`] (work dir), init the verbose log, print notices (including a warning on any release but
+//!    Ubuntu 22.04).
 //! 7. Always: immutable-attribute sweep, `apt_hooks` audit, stop apt timers/unattended-upgrades/packagekit,
 //!    write `99-no-retries`.
 //! 8. Phase 1 network fix, then `ctx.reindex()` (always), phase 2 shell reset, phase 3 preflight (may abort).
@@ -41,6 +42,10 @@ pub fn run(mut o: Options) {
     vlog::init(&ctx.work.join("verbose.log"), o.verbose);
     // reexec only returns when it failed, and we then carry on from the disk copy
     if !process::memfd::active() { ctx.warn("PROCESS: could not re-execute from an in-memory copy, running from the on-disk binary. A package reinstall or tampering during the run could affect it."); }
+    if let Some(r) = unsupported_release(&util::read("/etc/os-release")) {
+        println!("NOTICE: this is {r}. Paranoia supports Ubuntu 22.04 only: package names, versions and paths may not match.");
+        ctx.warn(format!("RELEASE: running on {r}, not Ubuntu 22.04 (the only supported release)"));
+    }
     if o.no_pkg { println!("NOTICE: --no-apt: NO package changes will be made. Repairs needing apt are only logged (REPORT-ONLY lines in the final report)."); }
     else { println!("NOTICE: apt-get runs in several steps (reinstalls, snap removal, targeted security upgrade). Steps may pause for the dpkg lock. Do not interrupt."); }
     println!("If this terminal drops the run continues (SIGHUP ignored). Reattach with: tail -f {}/main.log\n", ctx.work.display());
@@ -81,4 +86,26 @@ pub fn run(mut o: Options) {
     runner::run_all(&ctx, &registry::all(o.strict), from.max(4));
     runner::report(&ctx);
     if o.watch > 0 { watch::run(&ctx, o.watch); }
+}
+
+/// The OS named by `/etc/os-release` text, if it is not Ubuntu 22.04 (the only supported release).
+fn unsupported_release(os_release: &str) -> Option<String> {
+    let field = |k: &str| os_release.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix('=')).map(|v| v.trim().trim_matches('"').to_string());
+    let (id, ver) = (field("ID").unwrap_or_default(), field("VERSION_ID").unwrap_or_default());
+    if id == "ubuntu" && ver == "22.04" { return None; }
+    Some(field("PRETTY_NAME").filter(|n| !n.is_empty()).unwrap_or_else(|| if id.is_empty() { "an unknown OS".into() } else { format!("{id} {ver}") }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_ubuntu_22_04_is_a_supported_release() {
+        assert_eq!(unsupported_release("PRETTY_NAME=\"Ubuntu 22.04.5 LTS\"\nNAME=\"Ubuntu\"\nVERSION_ID=\"22.04\"\nID=ubuntu\n"), None);
+        assert_eq!(unsupported_release("PRETTY_NAME=\"Ubuntu 24.04.3 LTS\"\nVERSION_ID=\"24.04\"\nID=ubuntu\n").as_deref(), Some("Ubuntu 24.04.3 LTS"));
+        assert_eq!(unsupported_release("ID=debian\nVERSION_ID=\"12\"\n").as_deref(), Some("debian 12"));
+        assert_eq!(unsupported_release("").as_deref(), Some("an unknown OS"));
+        assert_eq!(unsupported_release("ID_LIKE=ubuntu\nID=pop\nVERSION_ID=\"22.04\"\n").as_deref(), Some("pop 22.04"), "derivatives are not Ubuntu");
+    }
 }

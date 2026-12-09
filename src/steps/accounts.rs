@@ -128,7 +128,7 @@ pub fn kill_sessions(c: &Ctx) -> Result<(), String> {
 pub fn install_fish(c: &Ctx) -> Result<(), String> {
     if c.no_pkg {
         if cmd::find("fish").is_none() { c.report_only("fish not installed, would run: apt-get update; apt-get install fish"); }
-        c.report_only("apt itself should be upgraded (CVE-2026-109518), fixed: 2.4.15ubuntu0.1 (22.04) / 2.8.4ubuntu0.1 (24.04)");
+        c.report_only("apt itself should be upgraded (CVE-2026-109518), fixed in 2.4.15ubuntu0.1");
     } else {
         let u = pkg::update_once(false);
         if !u.ok {

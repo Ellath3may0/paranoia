@@ -431,10 +431,10 @@ mod tests {
 
     #[test]
     fn diversions_parse_in_threes_and_mark_local_ones() {
-        let d = diversions_in("/sbin/initctl\n/sbin/initctl.distrib\n:\n/lib\n/lib.usr-is-merged\nbase-files\n/half\n");
+        let d = diversions_in("/sbin/initctl\n/sbin/initctl.distrib\n:\n/bin/sh\n/bin/sh.distrib\ndash\n/half\n");
         assert_eq!(d, vec![
             Diversion { from: "/sbin/initctl".into(), to: "/sbin/initctl.distrib".into(), by: None },
-            Diversion { from: "/lib".into(), to: "/lib.usr-is-merged".into(), by: Some("base-files".into()) },
+            Diversion { from: "/bin/sh".into(), to: "/bin/sh.distrib".into(), by: Some("dash".into()) },
         ]);
         assert_eq!(unmerged("/usr/lib/x/y"), "/lib/x/y");
         assert_eq!(unmerged("/usr"), "/usr");
