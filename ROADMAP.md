@@ -65,7 +65,6 @@ fixing.
 - `steps::preflight::pam_and_login`: reports legitimately diverted files in the PAM module directories as findings.
 - `infra::vlog::end`: a helper thread that calls `begin` and `end` with the same step name clears the main thread's live activity line.
 - `infra::util::attrs::clear_immutable`: returns `None` both when there was nothing to clear and when clearing failed.
-- `system::pkg`: `verify` treats a package with no md5sums file as clean.
 - `system::boot::stomp_signs`: the "zero nanoseconds" check also fires on filesystems that store whole-second timestamps. Its callers only use it on files paranoia generates.
 - `config`: `PURGE_PACKAGES` and `REMOTE_UNITS` include services some labs need (`samba`, `openvpn`, `snmpd`, NFS). Review them per site.
 
