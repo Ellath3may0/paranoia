@@ -16,7 +16,7 @@ use std::fs;
 /// read-only remount silently defeats every later write. A file bind-mounted over a path under the sweep
 /// roots is reported only, since the real file underneath is hidden from all later checks.
 pub fn sweep(c: &Ctx) {
-    let before = util::cleared().len();
+    let (before, failed_before) = (util::cleared().len(), util::clear_failed().len());
     for root in cf::IMMUTABLE_SWEEP {
         util::visit_xdev(root, &mut |p, m| {
             if m.is_file() || m.is_dir() { util::clear_immutable(&p.to_string_lossy()); }
@@ -28,6 +28,15 @@ pub fn sweep(c: &Ctx) {
         let _ = fs::write(c.work.join("immutable_cleared.txt"), new.iter().map(|s| format!("{s}\n")).collect::<String>());
         c.finding(format!("IMMUTABLE: cleared {} immutable/append-only attribute(s) not set by paranoia (used to block cleanup): {}{}  (full list: {}/immutable_cleared.txt)",
             new.len(), new.iter().take(20).map(|s| s.as_str()).collect::<Vec<_>>().join(", "), if new.len() > 20 { ", ..." } else { "" }, c.work.display()));
+    }
+    // a path that keeps failing is reported once, not on every --watch cycle
+    let all_failed = util::clear_failed();
+    let (earlier, now) = all_failed.split_at(failed_before.min(all_failed.len()));
+    let mut failed: Vec<&String> = now.iter().filter(|f| !earlier.contains(f)).collect();
+    failed.dedup();
+    if !failed.is_empty() {
+        c.finding(format!("IMMUTABLE: could not clear {} immutable/append-only attribute(s), so later cleanup there will fail: {}{}",
+            failed.len(), failed.iter().take(20).map(|s| s.as_str()).collect::<Vec<_>>().join(", "), if failed.len() > 20 { ", ..." } else { "" }));
     }
     for l in util::read("/proc/mounts").lines() {
         let f: Vec<&str> = l.split_whitespace().collect();
