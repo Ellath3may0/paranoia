@@ -71,20 +71,10 @@ impl State {
         if found.is_empty() { return Self(BTreeMap::new()); }
         let missing: Vec<&str> = cf::BASELINE_COPIES.iter().copied().filter(|p| !found.iter().any(|f| f.0 == *p)).collect();
         if !missing.is_empty() { c.warn(format!("BASELINE: {} of {} copies missing (deleted, or first run after install): {}", missing.len(), cf::BASELINE_COPIES.len(), missing.join(" "))); }
-        let chosen: Option<&(&str, String, String)> = if let Some(pin) = &c.baseline_pin {
-            let m = found.iter().find(|f| f.1 == *pin);
-            if m.is_none() { c.warn("BASELINE: NO stored copy matches the pinned --baseline-sha256, treating the baseline as tampered or replaced"); }
-            m
-        } else {
-            let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
-            for f in &found { *counts.entry(f.1.as_str()).or_default() += 1; }
-            let (top, n) = counts.iter().max_by_key(|x| *x.1).map(|(h, n)| (*h, *n)).unwrap();
-            if counts.len() > 1 { c.warn(format!("BASELINE: copies DISAGREE (possible tampering): {}", found.iter().map(|f| format!("{}={}", f.0, &f.1[..12])).collect::<Vec<_>>().join(" "))); }
-            if n * 2 > found.len() || counts.len() == 1 { found.iter().find(|f| f.1 == top) }
-            else { c.warn("BASELINE: no majority among copies, ignoring them"); None }
-        };
-        if found.len() == 1 && c.baseline_pin.is_none() { c.warn("BASELINE: only one copy exists, it cannot be cross-checked"); }
-        match chosen { Some(f) => Self(Self::parse(&f.2)), None => Self(BTreeMap::new()) }
+        let copies: Vec<(&str, &str)> = found.iter().map(|f| (f.0, f.1.as_str())).collect();
+        let (chosen, warns) = choose_copy(&copies, c.baseline_pin.as_deref());
+        for w in warns { c.warn(w); }
+        match chosen { Some(i) => Self(Self::parse(&found[i].2)), None => Self(BTreeMap::new()) }
     }
     /// Stored hash for `k` (`initrd-inputs` or `initrd:<path>`), if any.
     pub fn get(&self, k: &str) -> Option<&String> { self.0.get(k) }
@@ -109,7 +99,29 @@ impl State {
     }
 }
 
-/// sha256 of a file's content, or `None` if unreadable (see [`pkg::sha256_file`]).
+/// Which of the baseline copies found, given as (path, sha256 of the content) and at least one, to trust, and
+/// the `BASELINE:` warnings to emit.
+///
+/// With a `pin`, the first copy whose hash equals it, or none. Without one, the copy with the hash held by
+/// a strict majority of the copies (or by all of them), or none when no hash has a majority.
+fn choose_copy(found: &[(&str, &str)], pin: Option<&str>) -> (Option<usize>, Vec<String>) {
+    let mut warns = vec![];
+    let chosen = if let Some(pin) = pin {
+        let m = found.iter().position(|f| f.1 == pin);
+        if m.is_none() { warns.push("BASELINE: NO stored copy matches the pinned --baseline-sha256, treating the baseline as tampered or replaced".to_string()); }
+        m
+    } else {
+        let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+        for f in found { *counts.entry(f.1).or_default() += 1; }
+        let (top, n) = counts.iter().max_by_key(|x| *x.1).map_or(("", 0), |(h, n)| (*h, *n));
+        if counts.len() > 1 { warns.push(format!("BASELINE: copies DISAGREE (possible tampering): {}", found.iter().map(|f| format!("{}={}", f.0, f.1.get(..12).unwrap_or(f.1))).collect::<Vec<_>>().join(" "))); }
+        if n * 2 > found.len() { found.iter().position(|f| f.1 == top) }
+        else { warns.push("BASELINE: no majority among copies, ignoring them".into()); None }
+    };
+    if found.len() == 1 && pin.is_none() { warns.push("BASELINE: only one copy exists, it cannot be cross-checked".into()); }
+    (chosen, warns)
+}
+
 /// Fingerprint of the baseline as last written by [`State::save`] in this process.
 static LAST_FINGERPRINT: Mutex<Option<String>> = Mutex::new(None);
 
@@ -126,6 +138,7 @@ pub fn fingerprint_section(fp: &str) -> String {
     format!("--- baseline fingerprint (record it OFF this machine) ---\n{fp}\nCheck it next run with: --baseline-sha256={fp}\n")
 }
 
+/// sha256 of a file's content, or `None` if unreadable (see [`pkg::sha256_file`]).
 fn hash_file(p: &str) -> Option<String> { pkg::sha256_file(p) }
 
 /// One hash over (relative path, content hash) of every file under the given paths.
@@ -157,13 +170,22 @@ fn hash_tree(paths: &[&str]) -> String {
 pub fn stomp_signs(path: &str) -> Vec<String> {
     let Ok(m) = fs::symlink_metadata(path) else { return vec![] };
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-    let (mt, ct) = (m.mtime(), m.ctime());
+    let birth = m.created().ok().and_then(|b| b.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64);
+    stamp_signs(Stamps { now, mtime: m.mtime(), mtime_nsec: m.mtime_nsec(), ctime: m.ctime(), birth })
+}
+
+/// A file's timestamps in whole seconds since the epoch, and the current time, for [`stamp_signs`].
+#[derive(Clone, Copy)]
+struct Stamps { now: i64, mtime: i64, mtime_nsec: i64, ctime: i64, birth: Option<i64> }
+
+/// The checks of [`stomp_signs`] on given timestamps.
+fn stamp_signs(t: Stamps) -> Vec<String> {
     let mut v = vec![];
-    if mt > now + 60 { v.push("mtime is in the future".to_string()); }
-    if ct > now + 60 { v.push("ctime is in the future".into()); }
-    if m.mtime_nsec() == 0 { v.push("mtime has zero nanoseconds (typical of touch -d)".into()); }
-    if ct - mt > 120 { v.push(format!("ctime is {}s newer than mtime (metadata changed after the last write)", ct - mt)); }
-    if let Ok(b) = m.created() { if let Ok(d) = b.duration_since(UNIX_EPOCH) { if mt + 120 < d.as_secs() as i64 { v.push("mtime predates the file's creation".into()); } } }
+    if t.mtime > t.now + 60 { v.push("mtime is in the future".to_string()); }
+    if t.ctime > t.now + 60 { v.push("ctime is in the future".into()); }
+    if t.mtime_nsec == 0 { v.push("mtime has zero nanoseconds (typical of touch -d)".into()); }
+    if t.ctime - t.mtime > 120 { v.push(format!("ctime is {}s newer than mtime (metadata changed after the last write)", t.ctime - t.mtime)); }
+    if t.birth.is_some_and(|b| t.mtime + 120 < b) { v.push("mtime predates the file's creation".into()); }
     v
 }
 
@@ -470,6 +492,67 @@ pub fn finish_held_upgrade(c: &Ctx, log: Option<&str>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const A: &str = "aaaaaaaaaaaaaaaaaaaa";
+    const B: &str = "bbbbbbbbbbbbbbbbbbbb";
+
+    #[test]
+    fn the_baseline_copy_held_by_a_strict_majority_wins() {
+        let (c, w) = choose_copy(&[("/1", B), ("/2", A), ("/3", A)], None);
+        assert_eq!(c, Some(1));
+        assert!(w.iter().any(|w| w.contains("DISAGREE") && w.contains("/1=bbbbbbbbbbbb ")), "{w:?}");
+    }
+
+    #[test]
+    fn a_split_vote_trusts_no_baseline_copy() {
+        let (c, w) = choose_copy(&[("/1", A), ("/2", B)], None);
+        assert_eq!(c, None);
+        assert!(w.iter().any(|w| w.contains("no majority")), "{w:?}");
+        assert_eq!(choose_copy(&[("/1", A), ("/2", A), ("/3", B), ("/4", B)], None).0, None);
+    }
+
+    #[test]
+    fn agreeing_baseline_copies_are_trusted_without_warnings() {
+        assert_eq!(choose_copy(&[("/1", A), ("/2", A)], None), (Some(0), vec![]));
+    }
+
+    #[test]
+    fn a_lone_baseline_copy_is_used_but_flagged() {
+        let (c, w) = choose_copy(&[("/1", A)], None);
+        assert_eq!(c, Some(0));
+        assert!(w.iter().any(|w| w.contains("only one copy")), "{w:?}");
+    }
+
+    #[test]
+    fn the_pin_overrides_the_vote() {
+        assert_eq!(choose_copy(&[("/1", A), ("/2", A), ("/3", B)], Some(B)), (Some(2), vec![]));
+        let (c, w) = choose_copy(&[("/1", A), ("/2", A)], Some(B));
+        assert_eq!(c, None);
+        assert!(w.iter().any(|w| w.contains("NO stored copy matches")), "{w:?}");
+        assert_eq!(choose_copy(&[("/1", A)], Some(A)), (Some(0), vec![]), "a pinned lone copy is cross-checked by the pin");
+    }
+
+    const NOW: i64 = 1_800_000_000;
+    fn stamps(mtime: i64, mtime_nsec: i64, ctime: i64, birth: Option<i64>) -> Stamps { Stamps { now: NOW, mtime, mtime_nsec, ctime, birth } }
+
+    #[test]
+    fn a_freshly_written_file_shows_no_stomp_signs() {
+        assert!(stamp_signs(stamps(NOW - 5, 123_456_789, NOW - 5, Some(NOW - 6))).is_empty());
+    }
+
+    #[test]
+    fn a_backdated_file_shows_every_stomp_sign() {
+        let v = stamp_signs(stamps(NOW - 86_400, 0, NOW - 10, Some(NOW - 20)));
+        assert_eq!(v.len(), 3, "{v:?}");
+        assert!(v[0].contains("zero nanoseconds") && v[1].contains("86390s newer") && v[2].contains("predates"), "{v:?}");
+    }
+
+    #[test]
+    fn future_timestamps_are_stomp_signs() {
+        let v = stamp_signs(stamps(NOW + 3600, 1, NOW + 3600, None));
+        assert!(v.iter().any(|s| s.contains("mtime is in the future")) && v.iter().any(|s| s.contains("ctime is in the future")), "{v:?}");
+        assert!(stamp_signs(stamps(NOW + 30, 1, NOW + 30, None)).is_empty(), "within the 60 s clock-skew allowance");
+    }
 
     #[test]
     fn the_last_recorded_fingerprint_wins() {

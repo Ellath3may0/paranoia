@@ -6,10 +6,10 @@ Status of the project and what is planned. For how the code is organised, see
 ## Status
 
 The tool has been run end to end on an Ubuntu 22.04 VM (kernel 5.15).
-There are 104 unit tests (step-graph validation, invoking-user selection, `/dev/shm` handling, command execution,
+There are 112 unit tests (step-graph validation, invoking-user selection, `/dev/shm` handling, command execution,
 argument parsing, boot-parameter stripping, initrd comparison, sysctl file ordering, module block checks, `write_file`,
 apt simulation and dpkg log parsing, the initramfs trigger hold, dpkg status, md5sums and diversion parsing, URL host
-parsing, the live activity line). They cover the pure logic and the command runner only: nothing yet exercises the steps against a real system. Tests run on Linux, see
+parsing, the live activity line, baseline copy voting, timestamp forgery signs). They cover the pure logic and the command runner only: nothing yet exercises the steps against a real system. Tests run on Linux, see
 [CONTRIBUTING.md](CONTRIBUTING.md#tests).
 
 Completed so far:
@@ -41,9 +41,9 @@ Roughly in priority order.
 
 ### Quality
 
-- [x] Unit tests for the step graph, `pick_user`, the `/dev/shm` helpers, `cmd`, argument parsing, `strip_params`, the initrd candidate paths, the module block check, the sysctl file name, apt simulation parsing, the upgrade target list, `write_file`, the initramfs trigger hold, the dpkg log ordering check, `host_of` and `is_fqdn`, installed-package, md5sums and diversion parsing (104 tests)
+- [x] Unit tests for the step graph, `pick_user`, the `/dev/shm` helpers, `cmd`, argument parsing, `strip_params`, the initrd candidate paths, the module block check, the sysctl file name, apt simulation parsing, the upgrade target list, `write_file`, the initramfs trigger hold, the dpkg log ordering check, `host_of` and `is_fqdn`, installed-package, md5sums and diversion parsing (112 tests)
 - [x] A CI workflow (clippy and rustdoc with warnings denied, tests, musl release build). `cargo fmt --check` is deliberately not part of it, see [CONTRIBUTING.md](CONTRIBUTING.md#before-you-commit).
-- [ ] More unit tests for the remaining pure logic: baseline parsing and voting, `stomp_signs`
+- [x] More unit tests for the remaining pure logic: baseline copy voting and the pin, `stomp_signs`
 - [ ] A VM or container based smoke test of `--no-apt --no-passwords`
 
 ### Behaviour
