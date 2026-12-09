@@ -162,14 +162,15 @@ pub fn schedulers(c: &Ctx) -> Result<(), String> {
         if c.no_pkg { c.report_only(&format!("scheduler packages installed, would purge: {}", sp.join(" "))); }
         else {
             let mut a = vec!["-s", "purge"]; a.extend(sp.iter().map(|s| s.as_str()));
-            let sim = cmd::run("apt-get", &a).text;
-            let (blocked, extras) = pkg::split_collateral(&pkg::simulated_removals(&sim), &sp, cf::SCORED_PACKAGES);
-            if !blocked.is_empty() { c.warn(format!("SCHEDULERS: purge SKIPPED, it would also remove scored/auth packages: {}. Daemons masked and binaries disabled instead.", blocked.join(" "))); }
-            else {
-                let mut a = vec!["purge"]; a.extend(sp.iter().map(|s| s.as_str()));
-                if !pkg::apt(&a, 0).ok { c.warn(format!("SCHEDULERS: apt purge of {} failed (see main.log)", sp.join(" "))); }
-                if !extras.is_empty() { c.warn(format!("SCHEDULERS: purge also removed: {}", extras.join(" "))); }
-                let _ = fs::write("/etc/apt/preferences.d/noscheduler.pref", format!("Package: {}\nPin: release a=*\nPin-Priority: -10\n", cf::SCHED_PKGS.join(" ")));
+            match pkg::simulate_collateral(&a, &sp, cf::SCORED_PACKAGES) {
+                Err(why) => c.warn(format!("SCHEDULERS: purge SKIPPED, {why}. Daemons masked and binaries disabled instead.")),
+                Ok((blocked, _)) if !blocked.is_empty() => c.warn(format!("SCHEDULERS: purge SKIPPED, it would also remove scored/auth packages: {}. Daemons masked and binaries disabled instead.", blocked.join(" "))),
+                Ok((_, extras)) => {
+                    let mut a = vec!["purge"]; a.extend(sp.iter().map(|s| s.as_str()));
+                    if !pkg::apt(&a, 0).ok { c.warn(format!("SCHEDULERS: apt purge of {} failed (see main.log)", sp.join(" "))); }
+                    if !extras.is_empty() { c.warn(format!("SCHEDULERS: purge also removed: {}", extras.join(" "))); }
+                    let _ = fs::write("/etc/apt/preferences.d/noscheduler.pref", format!("Package: {}\nPin: release a=*\nPin-Priority: -10\n", cf::SCHED_PKGS.join(" ")));
+                }
             }
         }
     }
