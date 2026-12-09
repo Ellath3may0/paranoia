@@ -150,9 +150,18 @@ would rewrite wholesale, so match the surrounding code instead.
 
 ## Releases
 
+Releases are published by `.github/workflows/release.yml`. On the release branch:
+
 1. Bump `version` in `Cargo.toml` (this also updates `Cargo.lock`).
-2. Move the relevant entries from the top of `CHANGELOG.md` under a new version heading.
-3. Tag the commit `vX.Y.Z` after it is merged to `main`.
+2. Move the entries under `## [Unreleased]` in `CHANGELOG.md` to a new `## [X.Y.Z] - YYYY-MM-DD` heading. That
+   section becomes the release notes, and the release fails if it is missing or empty.
+3. Merge to `main` and push. When a push changes the version, the workflow runs every CI job, builds with
+   `./build.sh`, tags the commit `vX.Y.Z` and publishes a GitHub release with the binary, the tarball, the
+   `.deb` and `SHA256SUMS`. Do not tag by hand: an existing tag means the version is skipped.
+
+A `Cargo.toml` change that keeps the version releases nothing. To release the current version if it was never
+tagged, run the workflow by hand (Actions, Release, Run workflow). `ci/release-info.sh` makes the decision and
+can be run locally: `sh ci/release-info.sh <commit before the change> notes.md`.
 
 Then run the changed behaviour on a VM and look at `verbose.log` in `/run/paranoia`. The `slow:` lines show
 where time went.

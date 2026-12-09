@@ -1,0 +1,68 @@
+name: Release
+
+# Publishes a GitHub release when the version in Cargo.toml changes on main. The version is tagged vX.Y.Z, and
+# the release carries the static binary, the tarball, the .deb and SHA256SUMS, with the version's CHANGELOG.md
+# section as its notes. A Cargo.toml change that keeps the version, or a version already tagged, releases
+# nothing. Run it by hand (Actions, Release, Run workflow) to release the current version if it is not tagged.
+on:
+  push:
+    branches: [main]
+    paths: [Cargo.toml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Is this a new version?
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.info.outputs.version }}
+      release: ${{ steps.info.outputs.release }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the commit before the push, and the tags
+      - id: info
+        run: sh ci/release-info.sh "${{ github.event.before }}" notes.md >> "$GITHUB_OUTPUT"
+
+  ci:
+    name: CI
+    needs: check
+    if: needs.check.outputs.release == 'true'
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    name: Build and publish v${{ needs.check.outputs.version }}
+    needs: [check, ci]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+      - name: Install cargo-deb
+        run: cargo install --locked cargo-deb
+      - name: Release notes
+        run: sh ci/release-info.sh "" notes.md
+      - name: Build
+        run: ./build.sh
+      - name: Check the version
+        run: |
+          got=$(dist/paranoia --version)
+          [ "$got" = "paranoia ${{ needs.check.outputs.version }}" ] || { echo "binary reports '$got'"; exit 1; }
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          V: ${{ needs.check.outputs.version }}
+        run: gh release create "v$V" dist/paranoia dist/paranoia.tar.gz dist/*.deb dist/SHA256SUMS --target "$GITHUB_SHA" --title "paranoia $V" --notes-file notes.md
