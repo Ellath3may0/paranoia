@@ -23,6 +23,7 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- When `apt purge snapd` failed, the `snap` step still held snapd and pinned it to priority -10, which blocked security updates for a snapd that was still installed. Now it warns and leaves both off.
 - `write_file` no longer leaves `<path>.mh.tmp` behind when a write, chmod or rename fails, and a rewritten file keeps its owner and group instead of becoming root's.
 - Packages on hold (`hold ok installed`) or marked for removal were treated as not installed, so a held critical package skipped its md5sums check, and a held remote-access tool or `snapd` went unnoticed. Any package whose files are installed now counts.
 - `packaging/install.sh` says how to pass `PARANOIA_BIN`: on the sudo command line (`sudo PARANOIA_BIN=/path/to/paranoia sh packaging/install.sh`). sudo resets the environment, so the documented way of exporting it first never worked. The script then reported "binary not found" and suggested setting the variable again.
