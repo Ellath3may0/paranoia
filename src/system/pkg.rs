@@ -3,8 +3,8 @@
 //! Package knowledge is read straight from dpkg's files instead of running `dpkg -l`, `dpkg -S` or
 //! `dpkg --verify`, which is faster and does not depend on a trustworthy `PATH` or on lock availability:
 //!
-//! - **Installed list**: [`installed`] parses `/var/lib/dpkg/status` and keeps stanzas whose status is
-//!   exactly `install ok installed`.
+//! - **Installed list**: [`installed`] parses `/var/lib/dpkg/status` and keeps stanzas whose files are
+//!   installed, including packages on hold.
 //! - **Owned-path index**: [`build_owned_index`] unions every `/var/lib/dpkg/info/*.list` into a set of
 //!   paths with a leading `/usr` removed (merged-`/usr` normalisation). [`crate::ctx::Ctx`] caches it and
 //!   answers [`crate::ctx::Ctx::is_owned`].
@@ -48,18 +48,25 @@ pub fn build_owned_index() -> HashSet<String> {
     set
 }
 
-/// Names of packages with status "install ok installed".
-///
-/// Parses `/var/lib/dpkg/status` stanza by stanza (blank-line separated). A missing file gives an empty list.
-/// Multi-arch packages are returned by bare `Package:` name, without the `:arch` suffix.
-pub fn installed() -> Vec<String> {
-    let t = std::fs::read_to_string("/var/lib/dpkg/status").unwrap_or_default();
+/// Names of installed packages, from `/var/lib/dpkg/status`: any package whose files are
+/// installed and configured, including ones on hold or marked for removal. A missing file gives an
+/// empty list.
+pub fn installed() -> Vec<String> { installed_in(&std::fs::read_to_string("/var/lib/dpkg/status").unwrap_or_default()) }
+
+/// Names of the packages in dpkg status text `t` whose files are installed and configured: the third word of
+/// `Status:` is `installed`, `triggers-pending` or `triggers-awaited`, whatever the selection. So packages on
+/// hold (`hold ok installed`) and ones marked for removal (`deinstall ok installed`) count, as their files are on
+/// disk. Stanzas are blank-line separated. Multi-arch packages are returned by bare `Package:` name, without the
+/// `:arch` suffix.
+fn installed_in(t: &str) -> Vec<String> {
     let mut out = vec![];
     for stanza in t.split("\n\n") {
         let (mut name, mut ok) = (None, false);
         for l in stanza.lines() {
             if let Some(n) = l.strip_prefix("Package: ") { name = Some(n.trim().to_string()); }
-            if l == "Status: install ok installed" { ok = true; }
+            if let Some(st) = l.strip_prefix("Status: ") {
+                ok = matches!(st.split_whitespace().nth(2), Some("installed" | "triggers-pending" | "triggers-awaited"));
+            }
         }
         if let (Some(n), true) = (name, ok) { out.push(n); }
     }
@@ -373,6 +380,18 @@ pub fn prepare_apt(c: &crate::ctx::Ctx) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn held_and_deselected_packages_still_count_as_installed() {
+        let st = "Package: sudo\nStatus: install ok installed\nVersion: 1\n\n\
+Package: linux-image-generic\nStatus: hold ok installed\n\n\
+Package: telnet\nStatus: deinstall ok installed\n\n\
+Package: man-db\nStatus: install ok triggers-pending\n\n\
+Package: snapd\nStatus: hold ok not-installed\n\n\
+Package: nginx\nStatus: deinstall ok config-files\n\n\
+Package: half\nStatus: install reinstreq half-installed\n";
+        assert_eq!(installed_in(st), ["sudo", "linux-image-generic", "telnet", "man-db"]);
+    }
 
     // Real `apt-get -s purge curl` output (Ubuntu): a purge simulation prints "Purg" lines, not "Remv" lines
     const SIM_PURGE: &str = "NOTE: This is only a simulation!\n      apt-get needs root privileges for real execution.\nReading package lists...\nBuilding dependency tree...\nReading state information...\nSolving dependencies...\nThe following packages will be REMOVED:\n  curl* ubuntu-wsl*\n0 upgraded, 0 newly installed, 2 to remove and 101 not upgraded.\nPurg ubuntu-wsl [1.570.4]\nPurg curl [8.18.0-1ubuntu2.8]\n";
