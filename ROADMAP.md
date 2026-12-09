@@ -6,7 +6,7 @@ Status of the project and what is planned. For how the code is organised, see
 ## Status
 
 The tool has been run end to end on an Ubuntu 22.04 VM (kernel 5.15). Ubuntu 24.04 has not been tested.
-There are 72 unit tests (step-graph validation, invoking-user selection, `/dev/shm` handling, command execution,
+There are 75 unit tests (step-graph validation, invoking-user selection, `/dev/shm` handling, command execution,
 argument parsing, boot-parameter stripping, initrd comparison, sysctl file ordering, module block checks). They cover the pure logic and the command runner only: nothing yet exercises the steps against a real system. Tests run on Linux, see
 [CONTRIBUTING.md](CONTRIBUTING.md#tests).
 
@@ -38,7 +38,7 @@ Roughly in priority order.
 
 ### Quality
 
-- [x] Unit tests for the step graph, `pick_user`, the `/dev/shm` helpers, `cmd`, argument parsing, `strip_params`, the initrd candidate paths, the module block check, the sysctl file name, apt simulation parsing and the upgrade target list (72 tests)
+- [x] Unit tests for the step graph, `pick_user`, the `/dev/shm` helpers, `cmd`, argument parsing, `strip_params`, the initrd candidate paths, the module block check, the sysctl file name, apt simulation parsing and the upgrade target list (75 tests)
 - [x] A CI workflow (clippy and rustdoc with warnings denied, tests, musl release build). `cargo fmt --check` is deliberately not part of it, see [CONTRIBUTING.md](CONTRIBUTING.md#before-you-commit).
 - [ ] More unit tests for the remaining pure logic: `host_of`, `is_fqdn`, baseline parsing and voting, `stomp_signs`
 - [ ] A VM or container based smoke test of `--no-apt --no-passwords`

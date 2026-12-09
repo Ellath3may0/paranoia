@@ -165,15 +165,13 @@ pub fn purge(c: &Ctx) -> Result<(), String> {
     Ok(())
 }
 
-/// Simulates an apt run with `apt-get <args>` and returns `(scored, others)`: the packages it would remove besides
-/// `requested`, split by [`cf::SCORED_PACKAGES`] (see [`pkg::split_collateral`]).
+/// `pkg::simulate_collateral` with the scored list ([`cf::SCORED_PACKAGES`]).
 ///
 /// # Errors
-/// A reason string if the simulation itself failed, because then nothing is known about what would be removed.
+/// A reason string if the simulation failed or could not be read, because then nothing is known about what would
+/// be removed.
 fn collateral(args: &[&str], requested: &[String]) -> Result<(Vec<String>, Vec<String>), String> {
-    let o = cmd::run_t("apt-get", args, 120);
-    if !o.ok { return Err(format!("the simulation `apt-get {}` failed: {}", args.join(" "), o.text.lines().last().unwrap_or("no output").trim())); }
-    Ok(pkg::split_collateral(&pkg::simulated_removals(&o.text), requested, cf::SCORED_PACKAGES))
+    pkg::simulate_collateral(args, requested, cf::SCORED_PACKAGES)
 }
 
 #[cfg(test)]

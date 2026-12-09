@@ -136,9 +136,40 @@ pub fn tampered(pkgs: &[String]) -> Vec<(String, Vec<String>)> {
 }
 
 /// Names of the packages a simulated apt run (`apt-get -s ...`) would remove: the second word of each
-/// `Remv <name> [<version>]` line. Configuration-only (`Conf`) and install (`Inst`) lines are ignored.
+/// `Remv <name> [<version>]` line, or `Purg <name> [<version>]` line. A plain `remove` simulation prints
+/// `Remv`, but `purge` and `autoremove --purge` print `Purg`; reading only `Remv` made every collateral check
+/// see nothing. Configuration-only (`Conf`) and install (`Inst`) lines are ignored.
 pub fn simulated_removals(sim: &str) -> Vec<String> {
-    sim.lines().filter(|l| l.starts_with("Remv ")).filter_map(|l| l.split_whitespace().nth(1).map(String::from)).collect()
+    sim.lines().filter(|l| l.starts_with("Remv ") || l.starts_with("Purg ")).filter_map(|l| l.split_whitespace().nth(1).map(String::from)).collect()
+}
+
+/// The number apt reports in its summary line (`0 upgraded, 0 newly installed, 3 to remove and 77 not upgraded.`)
+/// as packages to remove, or `None` if the line is absent.
+pub fn simulated_remove_count(sim: &str) -> Option<usize> {
+    sim.lines().find_map(|l| l.split_once(" to remove and ")?.0.rsplit(' ').next()?.parse().ok())
+}
+
+/// [`simulated_removals`], but an error if apt's own summary says packages would be removed and none were
+/// recognised. That means the output format was not understood, and a collateral check must not treat it as "nothing
+/// would be removed".
+pub fn checked_removals(sim: &str) -> Result<Vec<String>, String> {
+    let r = simulated_removals(sim);
+    match simulated_remove_count(sim) {
+        Some(n) if n > 0 && r.is_empty() => Err(format!("apt reports {n} package(s) to remove but none could be read from its output")),
+        _ => Ok(r),
+    }
+}
+
+/// Simulates `apt-get <args>` (the caller includes `-s`) and returns `(scored, others)`: the packages it would
+/// remove besides `requested`, split by `scored` (see [`split_collateral`]).
+///
+/// # Errors
+/// A reason string if the simulation failed or its output was not understood, because then nothing is known about
+/// what would be removed.
+pub fn simulate_collateral(args: &[&str], requested: &[String], scored: &[&str]) -> Result<(Vec<String>, Vec<String>), String> {
+    let o = cmd::run_t("apt-get", args, 120);
+    if !o.ok { return Err(format!("the simulation `apt-get {}` failed: {}", args.join(" "), o.text.lines().last().unwrap_or("no output").trim())); }
+    Ok(split_collateral(&checked_removals(&o.text)?, requested, scored))
 }
 
 /// Splits the packages a run would remove into `(scored, others)`.
@@ -285,23 +316,48 @@ pub fn prepare_apt(c: &crate::ctx::Ctx) {
 mod tests {
     use super::*;
 
-    // `apt-get -s purge telnet netcat-openbsd` on the test VM: ubuntu-minimal goes too because it depends on them
-    const SIM_PURGE: &str = "Reading package lists...\nThe following packages will be REMOVED:\n  netcat-openbsd* telnet* ubuntu-minimal*\n0 upgraded, 0 newly installed, 3 to remove and 75 not upgraded.\nRemv ubuntu-minimal [1.481.5]\nRemv netcat-openbsd [1.218-4ubuntu1]\nRemv telnet [0.17-44build1]\n";
-
+    // Real `apt-get -s purge curl` output (Ubuntu): a purge simulation prints "Purg" lines, not "Remv" lines
+    const SIM_PURGE: &str = "NOTE: This is only a simulation!\n      apt-get needs root privileges for real execution.\nReading package lists...\nBuilding dependency tree...\nReading state information...\nSolving dependencies...\nThe following packages will be REMOVED:\n  curl* ubuntu-wsl*\n0 upgraded, 0 newly installed, 2 to remove and 101 not upgraded.\nPurg ubuntu-wsl [1.570.4]\nPurg curl [8.18.0-1ubuntu2.8]\n";
+    // Real `apt-get -s remove curl`: a remove simulation prints "Remv"
+    const SIM_REMOVE: &str = "Reading package lists...\nThe following packages will be REMOVED:\n  curl ubuntu-wsl\n0 upgraded, 0 newly installed, 2 to remove and 101 not upgraded.\nRemv ubuntu-wsl [1.570.4]\nRemv curl [8.18.0-1ubuntu2.8]\n";
+    // Real `apt-get -s autoremove --purge` with nothing to do
+    const SIM_NOTHING: &str = "Reading package lists...\nBuilding dependency tree...\nReading state information...\nSolving dependencies...\n0 upgraded, 0 newly installed, 0 to remove and 101 not upgraded.\n";
     fn names(v: &[&str]) -> Vec<String> { v.iter().map(|s| s.to_string()).collect() }
 
     #[test]
-    fn simulated_removals_reads_only_remv_lines() {
-        assert_eq!(simulated_removals(SIM_PURGE), names(&["ubuntu-minimal", "netcat-openbsd", "telnet"]));
+    fn simulated_removals_reads_purg_and_remv_lines() {
+        assert_eq!(simulated_removals(SIM_PURGE), names(&["ubuntu-wsl", "curl"]));
+        assert_eq!(simulated_removals(SIM_REMOVE), names(&["ubuntu-wsl", "curl"]));
         assert_eq!(simulated_removals("Inst foo [1] (2 x)\nConf foo (2 x)\n"), Vec::<String>::new());
         assert_eq!(simulated_removals(""), Vec::<String>::new());
     }
 
     #[test]
+    fn the_remove_count_is_read_from_the_summary_line() {
+        assert_eq!(simulated_remove_count(SIM_PURGE), Some(2));
+        assert_eq!(simulated_remove_count(SIM_NOTHING), Some(0));
+        assert_eq!(simulated_remove_count("Reading package lists...\n"), None);
+    }
+
+    #[test]
+    fn checked_removals_accepts_real_output() {
+        assert_eq!(checked_removals(SIM_PURGE).unwrap(), names(&["ubuntu-wsl", "curl"]));
+        assert_eq!(checked_removals(SIM_NOTHING).unwrap(), Vec::<String>::new());
+        assert_eq!(checked_removals("").unwrap(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn checked_removals_refuses_output_it_cannot_read() {
+        // the summary promises 2 removals but no line has a prefix we know: the old bug, now an error instead of "nothing"
+        let unknown = "0 upgraded, 0 newly installed, 2 to remove and 101 not upgraded.\nDele ubuntu-wsl [1.570.4]\nDele curl [8.18.0]\n";
+        let e = checked_removals(unknown).unwrap_err();
+        assert!(e.contains("2 package(s) to remove"), "{e}");
+    }
+    #[test]
     fn requested_packages_are_not_collateral() {
-        let (scored, others) = split_collateral(&simulated_removals(SIM_PURGE), &names(&["telnet", "netcat-openbsd"]), &["ssh", "sssd"]);
+        let (scored, others) = split_collateral(&simulated_removals(SIM_PURGE), &names(&["curl"]), &["ssh", "sssd"]);
         assert!(scored.is_empty());
-        assert_eq!(others, names(&["ubuntu-minimal"]));
+        assert_eq!(others, names(&["ubuntu-wsl"]));
     }
 
     #[test]
