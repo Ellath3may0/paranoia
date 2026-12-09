@@ -8,6 +8,8 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- CI runs the release build end to end (`--no-apt --no-passwords`) in throwaway Ubuntu 22.04 and 24.04 containers, and fails on a non-zero exit, a missing phase, report or log, or a panic (`ci/smoke-run.sh`, also run by `./ci-docker.sh`).
+- Unit tests for baseline copy voting and the pin, and for the timestamp forgery checks.
 - After the security upgrade, `verbose.log` lists the longest pauses of the dpkg run as `dpkg-slow[upgrade]` lines, read from `/var/log/dpkg.log` (which package, which phase). The upgrade was 211 s one run and 442 s another with the same packages, and the single `apt-get` call could not say why.
 - When a module really is open, the `lpe` block check now also says whether it is loaded and which `modprobe.d` lines mention it (or that none do), so a failure explains itself.
 
@@ -23,6 +25,8 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- On Ubuntu 24.04 every run stopped at the pre-flight "Enter passwords anyway?" prompt, because `/etc/pam.d/login` names `pam_lastlog.so` and no 24.04 package ships it. A missing PAM module now gates only when its line requires it: a missing `optional` module is a warning, and a line starting with `-` (which PAM skips when the module is missing) is ignored. An unpackaged module that is present still gates.
+- With `--no-passwords` (or a run resumed after phase 4) the `passwords` step warned "no password set" for both accounts. It now stays quiet. With no invoking user (no sudo, no login session) only root is prompted for, instead of a user with an empty name.
 - A PAM module moved aside by a package's dpkg diversion was reported as an unpackaged file in the PAM module directory. Such moved-aside files now count as package-owned, and a local diversion (`dpkg-divert --local`) of a PAM module is reported instead, since it replaces the packaged module.
 - The `bootloader` step's live progress line went blank when its grub helper thread finished while `update-initramfs` was still running.
 - An immutable or append-only attribute that could not be cleared was not reported, so later writes to that path failed without explanation. The `immutable` step now lists such paths as a finding.

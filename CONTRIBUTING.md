@@ -111,12 +111,15 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --document-private-items
 ```
 
 These are the same checks CI runs (`.github/workflows/ci.yml`): clippy and rustdoc on the musl target, unit tests
-on the host target, and a static musl release build with a `--version` smoke test. A pull request needs all
-three jobs green.
+on the host target, a static musl release build with a `--version` smoke test, and a full
+`--no-apt --no-passwords` run of that build in a throwaway Ubuntu 22.04 and 24.04 container
+([`ci/smoke-run.sh`](ci/smoke-run.sh)). The full run checks only that every phase runs and the run ends cleanly:
+a container has no systemd, kernel modules or writable sysctls, so many steps report failures there by design.
+A pull request needs every job green.
 
 ### Running the checks in Docker
 
-`./ci-docker.sh` runs all three CI jobs in a Linux container. It works the same on Linux, macOS and Windows
+`./ci-docker.sh` runs the CI jobs in Linux containers, the full runs included. It works the same on Linux, macOS and Windows
 (Git Bash, with Docker Desktop running), and it is the way to run the tests off Linux:
 
 ```bash

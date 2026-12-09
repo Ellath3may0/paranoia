@@ -73,3 +73,21 @@ jobs:
           name: paranoia-x86_64-unknown-linux-musl
           path: target/x86_64-unknown-linux-musl/release/paranoia
           retention-days: 7
+
+  full-run:
+    name: Full run (Ubuntu ${{ matrix.ubuntu }}, --no-apt --no-passwords)
+    needs: build
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        ubuntu: ["22.04", "24.04"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: paranoia-x86_64-unknown-linux-musl
+          path: bin
+      # in a throwaway, unprivileged container: the run changes the system it runs on
+      - name: Run
+        run: docker run --rm -v "$PWD:/repo:ro" "ubuntu:${{ matrix.ubuntu }}" sh /repo/ci/smoke-run.sh /repo/bin/paranoia
