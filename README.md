@@ -27,6 +27,7 @@ A Linux hardening, audit and cleanup tool for Ubuntu 22.04 (the only supported r
 - Absolute-path execution with a cleared environment, so a poisoned `PATH` or `LD_PRELOAD` is irrelevant.
 - Self-elevates (`sudo`, then `pkexec`) and re-executes from an in-memory file descriptor.
 - Rootkit and keylogger pre-flight checks run before any password is typed.
+- Integrity checks of critical packages from dpkg md5sums, with tampered ones reinstalled (a deleted md5sums file is itself flagged).
 - Parallel, dependency-aware step runner with a progress line, ETA and a saved final report.
 - Audits ssh, sudo, `authorized_keys`, accounts, PAM, capabilities and persistence points.
 - Optional `--strict` verification against freshly downloaded signed packages, and `--watch` re-checking.
@@ -95,13 +96,14 @@ When stdout is not a terminal (a pipe or log file), it prints plain lines and a 
 
 Startup order:
 
-1. Clear attacker-set immutable/append-only attributes (`chattr +i/+a`), and fix read-only remounts. Report files bind-mounted over config.
-2. Audit and disable unpackaged apt hooks (before any apt call).
-3. Fix the network, stop Ubuntu's own apt timers, disable apt retries.
-4. Reset shell profiles for every local account.
-5. Pre-flight keylogger and rootkit checks, with an abort prompt on findings.
-6. Prompt for the new user and root passwords.
-7. Run the step graph below.
+1. Warn if the system is not Ubuntu 22.04 (the run carries on).
+2. Clear attacker-set immutable/append-only attributes (`chattr +i/+a`), and fix read-only remounts. Report files bind-mounted over config, and attributes that could not be cleared.
+3. Audit and disable unpackaged apt hooks (before any apt call), stop Ubuntu's own apt timers, disable apt retries.
+4. Fix the network.
+5. Reset shell profiles for every local account.
+6. Pre-flight keylogger and rootkit checks, with an abort prompt on findings.
+7. Prompt for the new user and root passwords (only root's if no invoking user can be found).
+8. Run the step graph below.
 
 The step graph (what runs in parallel and what waits for what) is drawn in [docs/architecture.md](docs/architecture.md#the-step-model). With `--strict`, a `strict` step runs after `purge` and before `firewall`. Each `apt-get` call takes a shared lock, so `bootloader` (mostly grub and initramfs work) overlaps the `fish`, `snap`, `schedulers` chain, and `upgrade` waits for both.
 
@@ -127,10 +129,11 @@ One crate, split into a library and a thin binary. Modules are grouped into laye
 paranoia/
   Cargo.toml, .cargo/config.toml   musl, static
   build.sh                         release build and packaging
-  ci-docker.sh                     runs the CI checks in a Docker container
+  ci-docker.sh                     runs the CI checks in Docker containers
+  ci/smoke-run.sh                  full --no-apt --no-passwords run in a throwaway Ubuntu 22.04 container
   packaging/                       postinst (prints a reminder), install.sh (runs a local binary)
   docs/                            architecture.md, megascript-comparison.md
-  ROADMAP.md, CONTRIBUTING.md
+  ROADMAP.md, CONTRIBUTING.md, CHANGELOG.md
   src/
     main.rs        one line: paranoia::cli::main()
     lib.rs         crate docs and the layer table
@@ -148,9 +151,11 @@ paranoia/
 ## Behaviour to know about
 
 - **Expensive work is skipped when provably unnecessary.** `update-grub` runs only if a fresh `grub-mkconfig` differs from the installed `grub.cfg`. `update-initramfs` runs only if the initrd images or their inputs differ from the baseline stored after the last rebuild (`/var/lib/paranoia/state.tsv`; the first run always rebuilds). Decisions use content hashes, never mtimes alone, and signs of time-stomping (future timestamps, zero nanoseconds, ctime far newer than mtime, mtime older than birth time) force the slow path and a warning. `apt-get update` runs once per run. The baseline is stored as five copies (`/var/lib/paranoia`, `/var/backups/paranoia`, `/boot`, `/root/.paranoia`, `/usr/local/share/paranoia`, immutable bit set) that must agree; a missing or disagreeing copy is reported and the majority is used, with no majority meaning no baseline and a rebuild. Each rebuild prints a sha256 fingerprint to record off the machine; pass it back with `--baseline-sha256` to defeat an attacker who rewrites every copy. Before an initrd is replaced, the old one is unpacked and its files compared to the system files they were copied from, and unpackaged files in `/etc/initramfs-tools` and `/etc/grub.d` are flagged. Hashes are sha256. Limits: root can still rewrite all copies without a pinned fingerprint, the first baseline is trust-on-first-use, and the initrd comparison is a heuristic that can false-positive.
-- **The security upgrade is targeted and quick.** Only threat-list packages are upgraded, and other pending security updates are listed in `skipped_security_upgrades`. A new kernel arrives together with its headers and `linux-modules-extra`, because the kernel metapackages pull them in. The install uses `--force-unsafe-io`. If a new kernel image is installed, the initrd that dpkg builds for it is added to the stored baseline, so the next run does not rebuild everything.
-- **Immutable files are handled everywhere.** A startup sweep of `/etc`, `/root`, `/home`, `/boot`, `/usr` and the dpkg/apt/spool/www trees clears `+i` and `+a` through the `FS_IOC_SETFLAGS` ioctl (no `chattr` binary needed) and lists what it cleared as a pre-flight finding. Every later write, and `--watch` each cycle, clears the file and its directory first. paranoia's own locks (`/etc/hosts`, `/etc/resolv.conf`, the baseline copies) are not reported. Read-only remounts of key mount points are fixed, and files bind-mounted over config paths are flagged.
+- **The security upgrade is targeted and quick.** Only threat-list packages are upgraded, and other pending security updates are listed in `skipped_security_upgrades`. A new kernel arrives together with its headers and `linux-modules-extra`, because the kernel metapackages pull them in. The install uses `--force-unsafe-io`. When a new kernel is installed, the initramfs-tools trigger is held for the apt call, so a `udev` or `kmod` update in the same run does not build a second initrd (it is released afterwards, and by the next `bootloader` step if a run was interrupted). The initrds built during the upgrade (new kernels, and images rebuilt in place that matched the baseline before) are added to the stored baseline, so the next run does not rebuild everything.
+- **Immutable files are handled everywhere.** A startup sweep of `/etc`, `/root`, `/home`, `/boot`, `/usr` and the dpkg/apt/spool/www trees clears `+i` and `+a` through the `FS_IOC_SETFLAGS` ioctl (no `chattr` binary needed) and lists what it cleared as a pre-flight finding. Every later write, and `--watch` each cycle, clears the file and its directory first. paranoia's own locks (`/etc/hosts`, `/etc/resolv.conf`, the baseline copies) are not reported. An attribute that cannot be cleared (for example without `CAP_LINUX_IMMUTABLE`) is reported once, since later writes to that path will fail. Read-only remounts of key mount points are fixed, and files bind-mounted over config paths are flagged.
 - **Nothing waits forever.** Every external command runs in its own process group with a timeout (apt: 4 min for `update`, 30 min otherwise, 5 min on the dpkg lock), and a timeout kills the command and its children. Before each apt step paranoia stops Ubuntu's own apt jobs (`unattended-upgrades`, `packagekit`), waits up to 2 min for a foreign dpkg/apt, and runs `dpkg --configure -a` if a previous run was interrupted. apt uses IPv4 only and the static resolver gets `timeout:2 attempts:2`, so a blocked upstream fails fast instead of hanging on DNS. The live display shows each task's latest output line under its bar, with `(no output for Ns)` once it goes quiet, so a stall is visible.
+- **The pre-flight checks can stop the run.** Any finding (an `ld.so.preload` entry, a foreign ptrace tracer, a tty sniffer, a tampered or unpackaged PAM module or auth package, a hidden module or process, an attacker-set immutable attribute, a bind mount over config) leads to an "Enter passwords anyway?" prompt, and anything but `y` aborts before a password is typed. A PAM module that is named but not installed stops the run only if its line requires it: on an `optional` line it is a warning, and a line starting with `-` is skipped, as PAM itself does. A module moved aside by a package's dpkg diversion counts as packaged; a local diversion of one is a finding.
+- **Package verification does not trust a missing md5sums file.** A package that ships regular files but has no md5sums (or an empty one) is reported as tampered, and reinstalled by the steps that reinstall tampered critical packages (the critical, authentication and boot package lists, and `bash`). Metapackages and conffile-only packages are not affected.
 - **Egress is not filtered.** The firewall drops inbound by default and allows the configured ports; the output policy is `accept`.
 - **Schedulers are removed.** cron, at, anacron and all timers are archived under root's home and masked, except `logrotate`, `systemd-tmpfiles-clean` and `fstrim`.
 - **`/tmp` becomes a `noexec` tmpfs on next boot**, and `/proc` gets `hidepid=2`. Test installers that run from `/tmp`.
@@ -168,9 +173,10 @@ paranoia/
 | [ROADMAP.md](ROADMAP.md) | Status, planned work, and decisions already made. |
 | [CHANGELOG.md](CHANGELOG.md) | What changed in each version. |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Dev setup, branch and commit conventions, how to add a step. |
+
 ## Status
 
-Ubuntu 22.04 only. The tool has been run end to end on an Ubuntu 22.04 VM, and CI runs it (`--no-apt --no-passwords`) in an Ubuntu 22.04 container on every push. Plans and past decisions are in [ROADMAP.md](ROADMAP.md).
+Ubuntu 22.04 only, on either kernel line (5.15, or the 6.8 HWE kernel). The tool has been run end to end on an Ubuntu 22.04 VM. CI runs the unit tests and runs the release build (`--no-apt --no-passwords`) in an Ubuntu 22.04 container on every push; that run checks that every phase completes cleanly, not what each step changed, since a container has no systemd or kernel modules. Plans and past decisions are in [ROADMAP.md](ROADMAP.md).
 
 ## License
 

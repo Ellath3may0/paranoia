@@ -40,7 +40,7 @@ Every change goes through its own short-lived branch. Nothing is committed to `m
 1. Start from an up-to-date `main` and create one branch per fix or feature:
    `git switch main && git pull --ff-only && git switch -c fix/<what>`.
 2. Commit the work to that branch, following the commit rules above.
-3. Run the checks in [Before you commit](#before-you-commit) on the branch. All three CI jobs must pass.
+3. Run the checks in [Before you commit](#before-you-commit) on the branch. Every CI job must pass.
 4. Merge into `main` with a merge commit, so the history keeps one `Merge branch '…'` commit per change:
    `git switch main && git merge --no-ff fix/<what>`.
 5. Delete the branch as soon as it is merged: `git branch -d fix/<what>`, and
@@ -61,6 +61,10 @@ only ever shows work in progress.
 - Never trust `PATH`, the environment, or a file just because root can read it.
 - Anything that can wait on a daemon, a lock or the network needs an explicit timeout (`cmd::run_t`).
 - Write files that matter with `infra::util::write_file`, which clears immutable flags and renames atomically.
+- A helper thread inside a step calls `vlog::begin(<step>)`, ends with `vlog::end_helper()`, and the step folds
+  its log in with `vlog::merge`.
+- Only Ubuntu 22.04 is supported. Behaviour that depends on the kernel must work on both 22.04 kernel lines
+  (5.15 and the 6.8 HWE kernel); mark sysctl keys that only one of them has as optional (`-` prefix).
 - Constants that describe a site (addresses, ports, package lists, paths) belong in `src/config.rs`.
 
 ## Adding a step
@@ -100,7 +104,13 @@ RUSTFLAGS='-C debuginfo=0' cargo test --target x86_64-unknown-linux-gnu
 ```
 
 `engine::registry` has tests that validate the real step graph, so a step with a misspelled prerequisite or a
-cycle fails `cargo test` instead of hanging a run. Add a test next to any pure logic you write.
+cycle fails `cargo test` instead of hanging a run. Add a test next to any pure logic you write. Logic that
+reads files or the clock is easier to test if the decision is split into a pure function (see
+`system::boot::choose_copy` and `stamp_signs`).
+
+Beyond unit tests, CI runs the release build end to end (`ci/smoke-run.sh`): `--no-apt --no-passwords` in a
+throwaway, unprivileged Ubuntu 22.04 container. It fails on a non-zero exit, a phase that never ran, a missing
+report or log, a panic, or a release warning. Never run that script outside a container; it refuses to.
 
 ## Before you commit
 

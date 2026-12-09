@@ -59,7 +59,7 @@ flowchart TB
 | `process` | Process-level setup: ignored signals, umask, non-dumpable, sudo/pkexec elevation, memfd re-exec, finding the invoking user, detecting that dpkg is our parent. |
 | `engine` | `phases` (the nine-phase table and step-to-phase map), `registry` (the step graph), `runner` (parallel scheduler, progress display, final report), `watch` (`--watch` loop). |
 | `steps` | One module per concern. Each step is a plain function `fn(&Ctx) -> Result<(), String>`. Also `preflight` and `immutable`, which run outside the graph. |
-| `system` | Knowledge of the machine: `pkg` (dpkg status, md5sums verification, ownership index, apt wrappers and the apt lock) and `boot` (grub, initramfs, baseline store). |
+| `system` | Knowledge of the machine: `pkg` (dpkg status, md5sums verification, ownership index from the dpkg file lists and package diversions, apt wrappers and the apt lock) and `boot` (grub, initramfs, baseline store, the initramfs trigger hold). |
 | `infra` | Mechanisms with no policy: `cmd` (safe exec), `vlog` (verbose log), `ui` (terminal block), `prompt` (hidden passwords), `util` (fs, attributes, units, passwd, text helpers). |
 | `ctx` | `Ctx`: shared state for one run (flags, work dir, main log, warnings, the dpkg ownership index). |
 | `config` | Every site constant: addresses, ports, package lists, paths. |
@@ -82,7 +82,7 @@ sequenceDiagram
   P->>P: elevate via sudo/pkexec if not root
   P->>P: re-exec from a memfd copy
   M->>S: session::run
-  S->>S: sweep immutable flags, audit apt hooks, stop apt timers
+  S->>S: release check, sweep immutable flags, audit apt hooks, stop apt timers
   S->>S: phase 1 network, phase 2 shell profiles
   S->>S: phase 3 preflight (may abort)
   S->>U: phase 4 password prompts
@@ -160,10 +160,11 @@ Why the ordering is what it is:
 - **Apt calls are serialised per call.** A mutex inside `system::pkg` is held for the duration of each
   `apt-get` invocation and for `prepare_apt`. It is not held for a whole step, so non-apt work overlaps.
 - **Step context is thread-local.** `infra::vlog` keeps the current step name and its warnings in a
-  thread-local. A step that spawns helper threads must call `vlog::begin(name)` in the helper and merge the
-  result back with `vlog::merge` (see `system::boot::boot_rebuild`).
+  thread-local. A step that spawns helper threads must call `vlog::begin(name)` in the helper, end it with
+  `vlog::end_helper` (plain `vlog::end` would blank the step's live progress line while the step still runs),
+  and merge the result back with `vlog::merge` (see `system::boot::boot_rebuild`).
 - `Ctx` is shared by reference. Its mutable parts (warnings, findings, passwords, the log file, the ownership
-  index) are behind mutexes.
+  index) are behind locks.
 - **Passwords never touch the environment or a command line.** They are held in `Ctx` and fed to `chpasswd`
   on stdin.
 
@@ -232,14 +233,15 @@ own parent forever. Therefore:
 - Probes are expected to fail (`systemctl cat unit`, `dpkg-statoverride --remove`). Failed commands are logged
   to `verbose.log` and shown only for steps that failed.
 - Nothing may block forever. Add a timeout to any new command that can wait on a daemon, a lock, or the network.
-- File writes that matter go through `infra::util::write_file`, which clears immutable flags first and renames
-  atomically.
+- File writes that matter go through `infra::util::write_file`, which clears immutable flags first, does not
+  follow symlinks, keeps the replaced file's owner, renames atomically and leaves no temp file behind on failure.
 
 ## Known limits
 
 - It supports Ubuntu 22.04 only, with either kernel line (5.15, or the 6.8 HWE kernel). See the [roadmap](../ROADMAP.md).
-- Only the pure logic and the command runner have unit tests (step-graph validation, invoking-user selection,
-  `/dev/shm` helpers, `cmd`, argument parsing, boot-parameter stripping). The
-  system-facing code is hard to test without a VM, so most steps are verified by running them on a snapshot.
-  Extracting more pure logic into testable functions is on the roadmap.
+- Unit tests cover the pure logic and the command runner (the step graph, argument parsing, dpkg and apt
+  parsing, the baseline vote, the initramfs trigger hold, and more; see the [roadmap](../ROADMAP.md)). CI
+  also runs the whole tool (`--no-apt --no-passwords`) in an Ubuntu 22.04 container, which shows every phase
+  completes but not that the steps changed the right things: a container has no systemd, kernel modules or
+  writable sysctls. Package, kernel, grub and firewall behaviour is verified by running on a VM snapshot.
 - Egress is not filtered, and the kernel LPE mitigations are temporary until reboot.
