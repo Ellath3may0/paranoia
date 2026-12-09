@@ -182,6 +182,43 @@ pub fn split_collateral(removals: &[String], requested: &[String], scored: &[&st
     removals.iter().filter(|p| !requested.iter().any(|r| base(r) == base(p)))
         .cloned().partition(|p| scored.iter().any(|s| p.contains(s)))
 }
+/// Seconds since 1970-01-01 for a civil date and time, ignoring time zones and leap seconds. Only differences
+/// between two of these are ever used, so the zone does not matter (Howard Hinnant's days-from-civil algorithm).
+fn civil_secs(y: i64, m: i64, d: i64, hh: i64, mm: i64, ss: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = (if y >= 0 { y } else { y - 399 }) / 400;
+    let yoe = y - era * 400;
+    let doy = (153 * ((m + 9) % 12) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    (era * 146_097 + doe - 719_468) * 86_400 + hh * 3_600 + mm * 60 + ss
+}
+
+/// Splits one `/var/log/dpkg.log` line (`2026-12-09 00:31:10 status installed libc6:amd64 2.35-0ubuntu3.19`) into
+/// its timestamp (see [`civil_secs`]) and the text after it. `None` for lines without a leading timestamp.
+fn dpkg_log_event(line: &str) -> Option<(i64, &str)> {
+    let (date, rest) = line.split_once(' ')?;
+    let (time, text) = rest.split_once(' ')?;
+    let mut d = date.split('-').map(|x| x.parse::<i64>().ok());
+    let mut t = time.split(':').map(|x| x.parse::<i64>().ok());
+    let (y, mo, da) = (d.next()??, d.next()??, d.next()??);
+    let (h, mi, s) = (t.next()??, t.next()??, t.next()??);
+    Some((civil_secs(y, mo, da, h, mi, s), text))
+}
+
+/// The longest pauses between consecutive events in a dpkg log, longest first, as `(seconds, "<before> -> <after>")`.
+///
+/// Only events within `window_secs` of the last event are considered (the run that just ended), and only gaps of at
+/// least `min_gap` seconds. The text names the event before the pause and the one after it, so it shows which
+/// package and which phase (unpack, configure, trigger) the time went to. At most `top` entries.
+pub fn slowest_dpkg_steps(log: &str, window_secs: i64, min_gap: i64, top: usize) -> Vec<(i64, String)> {
+    let ev: Vec<(i64, &str)> = log.lines().filter_map(dpkg_log_event).collect();
+    let Some(last) = ev.last().map(|e| e.0) else { return vec![] };
+    let recent: Vec<&(i64, &str)> = ev.iter().filter(|e| e.0 >= last - window_secs).collect();
+    let mut gaps: Vec<(i64, String)> = recent.windows(2).map(|w| (w[1].0 - w[0].0, format!("{} -> {}", w[0].1, w[1].1))).filter(|g| g.0 >= min_gap).collect();
+    gaps.sort_by_key(|g| std::cmp::Reverse(g.0));
+    gaps.truncate(top);
+    gaps
+}
 /// Serialises our own apt-get calls (held per call, not per step, so non-apt work in a step can overlap).
 ///
 /// Not re-entrant: do not call [`apt`], [`apt_quick`] or [`prepare_apt`] while holding the guard.
@@ -397,4 +434,59 @@ mod tests {
         assert_eq!(strip_mask_noise("a\nb"), "a\nb");
         assert_eq!(strip_mask_noise(""), "");
         assert_eq!(strip_mask_noise("Error: GDBus.Error:org.freedesktop.systemd1.UnitMasked: Unit packagekit.service is masked."), "");
+    }
+
+    #[test]
+    fn civil_secs_matches_known_epoch_values() {
+        assert_eq!(civil_secs(1970, 1, 1, 0, 0, 0), 0);
+        assert_eq!(civil_secs(2000, 3, 1, 0, 0, 0), 951_868_800);
+        assert_eq!(civil_secs(2024, 2, 29, 12, 0, 0), 1_709_208_000);
+        assert_eq!(civil_secs(2026, 12, 9, 0, 31, 10) - civil_secs(2026, 12, 8, 23, 59, 50), 10 + 31 * 60 + 10, "across midnight");
+        assert_eq!(civil_secs(2026, 3, 1, 0, 0, 0) - civil_secs(2026, 2, 28, 0, 0, 0), 86_400, "February has 28 days in 2026");
+    }
+
+    #[test]
+    fn a_dpkg_log_line_is_split_into_time_and_event() {
+        let (t, text) = dpkg_log_event("2026-12-09 00:31:10 status installed libc6:amd64 2.35-0ubuntu3.19").unwrap();
+        assert_eq!(t, civil_secs(2026, 12, 9, 0, 31, 10));
+        assert_eq!(text, "status installed libc6:amd64 2.35-0ubuntu3.19");
+        assert!(dpkg_log_event("not a log line").is_none());
+        assert!(dpkg_log_event("2026-12-09 nonsense status x").is_none());
+        assert!(dpkg_log_event("").is_none());
+    }
+
+    const DPKG_LOG: &str = "\
+2026-12-08 22:00:00 status installed old:amd64 1.0
+2026-12-09 00:23:50 startup packages configure
+2026-12-09 00:23:51 status unpacked libc6:amd64 2.35-0ubuntu3.19
+2026-12-09 00:23:53 status half-configured libc6:amd64 2.35-0ubuntu3.19
+2026-12-09 00:24:20 status installed libc6:amd64 2.35-0ubuntu3.19
+2026-12-09 00:24:21 status half-configured sssd-common:amd64 2.6.3-1ubuntu3.10
+2026-12-09 00:27:21 status installed sssd-common:amd64 2.6.3-1ubuntu3.10
+2026-12-09 00:27:25 status half-configured linux-image-5.15.0-208-generic:amd64 5.15.0-208.218
+2026-12-09 00:28:45 status installed linux-image-5.15.0-208-generic:amd64 5.15.0-208.218
+";
+
+    #[test]
+    fn the_slowest_pauses_come_first_and_name_both_events() {
+        let g = slowest_dpkg_steps(DPKG_LOG, 600, 15, 6);
+        assert_eq!(g.iter().map(|x| x.0).collect::<Vec<_>>(), [180, 80, 27]);
+        assert!(g[0].1.contains("half-configured sssd-common") && g[0].1.contains("installed sssd-common"), "{}", g[0].1);
+        assert!(g[1].1.contains("linux-image"), "{}", g[1].1);
+    }
+
+    #[test]
+    fn events_before_the_window_and_short_gaps_are_ignored() {
+        // the 2-hour pause before the run is outside a 10 minute window, and gaps under 100 s are dropped
+        let g = slowest_dpkg_steps(DPKG_LOG, 600, 100, 6);
+        assert_eq!(g.len(), 1);
+        assert_eq!(g[0].0, 180);
+        assert!(slowest_dpkg_steps(DPKG_LOG, 600, 15, 6).iter().all(|x| x.0 < 3600));
+    }
+
+    #[test]
+    fn top_limits_the_count_and_an_empty_log_gives_nothing() {
+        assert_eq!(slowest_dpkg_steps(DPKG_LOG, 600, 1, 2).len(), 2);
+        assert!(slowest_dpkg_steps("", 600, 1, 6).is_empty());
+        assert!(slowest_dpkg_steps("garbage\nmore garbage\n", 600, 1, 6).is_empty());
     }}

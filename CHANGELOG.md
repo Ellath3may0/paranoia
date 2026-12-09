@@ -24,6 +24,7 @@ All notable changes to this project are recorded here. The format follows
 - `purge` simulates both the package purge and `autoremove --purge` first and skips either one, with a warning, if it would also remove a scored/auth package. Other collateral removals (`ubuntu-minimal` goes with `telnet`) are reported. A failed simulation skips the run.
 - The collateral checks of `purge` and `schedulers` read `Purg` lines as well as `Remv` lines. `apt-get -s purge` and `autoremove --purge` print `Purg`, so the guard that `schedulers` already had never saw anything and could never block. If apt's summary says packages would be removed but none are recognised, the run is now skipped with a warning instead of being treated as safe.
 
+- After the security upgrade, `verbose.log` lists the longest pauses of the dpkg run as `dpkg-slow[upgrade]` lines, read from `/var/log/dpkg.log` (which package, which phase). The upgrade was 211 s one run and 442 s another with the same packages, and the single `apt-get` call could not say why.
 - When a module really is open, the `lpe` block check now also says whether it is loaded and which `modprobe.d` lines mention it (or that none do), so a failure explains itself.
 - apt output no longer shows `Unit packagekit.service is masked` after every install. That error came from apt's PackageKit hook hitting the runtime mask paranoia sets on purpose; only that one line is dropped.
 

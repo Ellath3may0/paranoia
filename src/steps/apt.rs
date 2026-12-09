@@ -117,14 +117,28 @@ pub fn upgrade(c: &Ctx) -> Result<(), String> {
     c.log(&format!("targeted security upgrade: {}", tgt.join(" ")));
     // unsafe-io skips per-file fsyncs: a big win for kernel unpacks, and a crash here means rerunning anyway
     let mut a = vec!["-o", "Dpkg::Options::=--force-unsafe-io", "install", "--only-upgrade"]; a.extend(tgt.iter().map(|s| s.as_str()));
+    let started = std::time::Instant::now();
     let o = pkg::apt(&a, 0);
     c.log(&o.text);
+    report_slow_dpkg_steps(started.elapsed().as_secs());
     if o.ok {
         if tgt.iter().any(|p| p.starts_with("linux-image")) { crate::system::boot::adopt_new_initrds(c); }
         Ok(())
     } else { Err("targeted upgrade failed (see main.log)".into()) }
 }
 
+/// Writes the longest pauses of the dpkg run that just ended, from `/var/log/dpkg.log`, to `verbose.log` (tag
+/// `dpkg-slow[upgrade]`). `run_secs` is how long the apt call took; only events within that window count.
+///
+/// apt is one opaque 200 to 400 s call in the other logs. dpkg timestamps every phase of every package, so this
+/// shows where the time went (for example `status half-configured sssd-common` followed by a long wait). Silent
+/// if the log cannot be read or nothing paused for 15 s or more.
+fn report_slow_dpkg_steps(run_secs: u64) {
+    let log = fs::read_to_string("/var/log/dpkg.log").unwrap_or_default();
+    for (secs, what) in pkg::slowest_dpkg_steps(&log, run_secs as i64 + 30, 15, 6) {
+        crate::infra::vlog::write("dpkg-slow[upgrade]", &format!("{secs}s: {what}"));
+    }
+}
 /// Step `purge`: purges installed packages from [`cf::PURGE_PACKAGES`] (unscored remote-access tools), then
 /// runs `apt autoremove --purge`. Runs after the upgrade. Failure to purge only warns.
 ///
