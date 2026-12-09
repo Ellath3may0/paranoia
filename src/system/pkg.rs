@@ -25,12 +25,42 @@ use std::{collections::HashSet, fs::File, io::Read, sync::Mutex, time::{Duration
 
 /// Directory holding dpkg's per-package `.list` and `.md5sums` files.
 const INFO: &str = "/var/lib/dpkg/info";
+/// dpkg's diversion database.
+const DIVERSIONS: &str = "/var/lib/dpkg/diversions";
+
+/// One dpkg diversion: `from` is moved aside to `to`. `by` is the diverting package, or `None` for a local
+/// diversion an admin made with `dpkg-divert --local`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Diversion {
+    /// The path the diverted package's file would be installed at.
+    pub from: String,
+    /// Where that file is installed instead.
+    pub to: String,
+    /// The diverting package, `None` for a local diversion.
+    pub by: Option<String>,
+}
+
+/// Every diversion in `/var/lib/dpkg/diversions` (empty if it is missing).
+pub fn diversions() -> Vec<Diversion> { diversions_in(&std::fs::read_to_string(DIVERSIONS).unwrap_or_default()) }
+
+/// Parses dpkg diversions text: groups of three lines (from, to, diverting package or `:` for local). A
+/// trailing incomplete group is ignored.
+fn diversions_in(t: &str) -> Vec<Diversion> {
+    let l: Vec<&str> = t.lines().collect();
+    l.as_chunks::<3>().0.iter().map(|[f, t, b]| Diversion { from: (*f).into(), to: (*t).into(), by: (*b != ":").then(|| (*b).into()) }).collect()
+}
+
+/// `p` with a leading `/usr` stripped, so merged-`/usr` aliases compare equal.
+fn unmerged(p: &str) -> &str { p.strip_prefix("/usr").filter(|_| p.starts_with("/usr/")).unwrap_or(p) }
 
 /// Build the set of every path shipped by an installed package, from all `*.list` files.
 ///
 /// A leading `/usr` is stripped (`/usr/bin/ls` becomes `/bin/ls`) so merged-`/usr` aliases compare equal;
 /// match [`crate::ctx::Ctx::is_owned`], which normalises the query the same way. Unreadable files and an
 /// unreadable directory are skipped, giving a smaller (possibly empty) set rather than an error.
+///
+/// The moved-to path of a diversion made by a package also counts as owned (when the diverted path does),
+/// e.g. `/sbin/initctl.distrib`. Local diversions (`dpkg-divert --local`) do not.
 pub fn build_owned_index() -> HashSet<String> {
     let mut set = HashSet::new();
     if let Ok(rd) = std::fs::read_dir(INFO) {
@@ -38,13 +68,13 @@ pub fn build_owned_index() -> HashSet<String> {
             let p = e.path();
             if p.extension().is_some_and(|x| x == "list") {
                 if let Ok(t) = std::fs::read_to_string(&p) {
-                    for l in t.lines() {
-                        set.insert(l.strip_prefix("/usr").filter(|_| l.starts_with("/usr/")).unwrap_or(l).to_string());
-                    }
+                    for l in t.lines() { set.insert(unmerged(l).to_string()); }
                 }
             }
         }
     }
+    // a package's diversion moves another package's file aside, so the moved-to path holds packaged content
+    for d in diversions() { if d.by.is_some() && set.contains(unmerged(&d.from)) { set.insert(unmerged(&d.to).to_string()); } }
     set
 }
 
@@ -398,6 +428,17 @@ pub fn prepare_apt(c: &crate::ctx::Ctx) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diversions_parse_in_threes_and_mark_local_ones() {
+        let d = diversions_in("/sbin/initctl\n/sbin/initctl.distrib\n:\n/lib\n/lib.usr-is-merged\nbase-files\n/half\n");
+        assert_eq!(d, vec![
+            Diversion { from: "/sbin/initctl".into(), to: "/sbin/initctl.distrib".into(), by: None },
+            Diversion { from: "/lib".into(), to: "/lib.usr-is-merged".into(), by: Some("base-files".into()) },
+        ]);
+        assert_eq!(unmerged("/usr/lib/x/y"), "/lib/x/y");
+        assert_eq!(unmerged("/usr"), "/usr");
+    }
 
     #[test]
     fn a_package_without_md5sums_is_unverified_only_if_it_ships_a_plain_file() {

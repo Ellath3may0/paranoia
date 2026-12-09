@@ -58,13 +58,7 @@ Roughly in priority order.
 
 ## Known issues
 
-Found by reading the code while documenting it. None of these has been seen to cause a failed run. Verify before
-fixing.
-
-- `steps::misc::memory_only`: runs `dpkg -S` once per suspect process, and kills unpackaged processes running from the temp directories. This is intended but aggressive.
-- `steps::preflight::pam_and_login`: reports legitimately diverted files in the PAM module directories as findings.
-- `system::boot::stomp_signs`: the "zero nanoseconds" check also fires on filesystems that store whole-second timestamps. Its callers only use it on files paranoia generates.
-- `config`: `PURGE_PACKAGES` and `REMOTE_UNITS` include services some labs need (`samba`, `openvpn`, `snmpd`, NFS). Review them per site.
+None open. Ideas that were looked at and kept as they are are in the decisions table below.
 
 ## Decisions already made
 
@@ -74,6 +68,9 @@ Ideas that were considered and rejected, so they are not re-litigated without ne
 | ---- | ------- |
 | Run `permissions` and `audit` during the apt chain | `permissions` chowns and chmods the system and strips suid bits using the final package state, and `audit` relies on its ownership fixes. The saving was at most about 10 s. |
 | Rebuild grub and initramfs after the security upgrade | A rebuild after the upgrade regenerates every initrd (about two minutes) on the critical path. The new kernel's initrd is adopted into the baseline instead, and the initramfs-tools trigger is held during the upgrade so no initrd is built twice. |
+| Make `steps::misc::memory_only` gentler | Killing unpackaged processes running from the temp directories is intended. |
+| Accept whole-second timestamps in `system::boot::stomp_signs` | The zero-nanoseconds check stays strict. Its callers only use it on files paranoia generates, where a false positive is the safe failure. |
+| Trim `PURGE_PACKAGES` and `REMOTE_UNITS` in `config` | Samba, OpenVPN, SNMP and NFS have not caused problems in practice. Revisit only if a site needs one. |
 | Parallelise package md5 verification further | `pkg::tampered` is already multithreaded. On a 2 vCPU VM the cost is one very large package, not a lack of threads. |
 | Prefetch the security upgrade's packages with `--download-only` | On the test VM the download was 25 s of a 234 s upgrade (148 MB at 6 MB/s). The rest is unpacking, the new kernel's initramfs (about 79 s) and service restarts, so prefetching saves almost nothing. |
 | Run the tool from the `.deb` `postinst` | dpkg holds the package lock for the whole script, so every apt step would wait on its own parent. |
