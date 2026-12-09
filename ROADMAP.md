@@ -6,8 +6,9 @@ Status of the project and what is planned. For how the code is organised, see
 ## Status
 
 The tool has been run end to end on an Ubuntu 22.04 VM (kernel 5.15).
-There are 88 unit tests (step-graph validation, invoking-user selection, `/dev/shm` handling, command execution,
-argument parsing, boot-parameter stripping, initrd comparison, sysctl file ordering, module block checks, `write_file`). They cover the pure logic and the command runner only: nothing yet exercises the steps against a real system. Tests run on Linux, see
+There are 95 unit tests (step-graph validation, invoking-user selection, `/dev/shm` handling, command execution,
+argument parsing, boot-parameter stripping, initrd comparison, sysctl file ordering, module block checks, `write_file`,
+apt simulation and dpkg log parsing, the initramfs trigger hold). They cover the pure logic and the command runner only: nothing yet exercises the steps against a real system. Tests run on Linux, see
 [CONTRIBUTING.md](CONTRIBUTING.md#tests).
 
 Completed so far:
@@ -24,6 +25,7 @@ Completed so far:
 - [x] `firewall` waits for `strict`, and validates its config before clearing any rules
 - [x] The invoking user must be a real account, and `/dev/shm` entries in use are no longer wiped
 - [x] CI (clippy, rustdoc, tests, static musl build), `LICENSE`, `.gitattributes`, `CHANGELOG.md`, and a clean `clippy -D warnings`
+- [x] The security upgrade builds each initrd once (the initramfs-tools trigger is held while a new kernel installs)
 - [x] Robustness: child stdin is written off-thread, `resolv.conf` is replaced atomically, invalid option values are rejected, grub defaults are only rewritten when changed, the `persistence` index is rebuilt, a failed memfd re-exec is reported
 
 ## Next
@@ -33,12 +35,12 @@ Roughly in priority order.
 ### Verification
 
 - [X] Full run on target system with the current build
-- [ ] Use the `slow:` lines from a full run to find what still dominates the `upgrade` step (download, unpack, or initramfs triggers)
-- [ ] Re-run on the 22.04 VM and confirm `KERNEL-LPE: block check FAILED for: ksmbd` is gone. The cause was kmod 29 ignoring `install` for modules with softdeps (now handled with `alias ksmbd off`).
+- [x] Use the `slow:` lines from a full run to find what still dominates the `upgrade` step. On the 22.04 VM (2026-12-09) the apt call took 287 s: 87 s was the new kernel's own initrd build plus `update-grub`, 44 s passed between a `startup packages configure` line and the next unpack (dpkg logs nothing in between), 27 s unpacking `linux-modules-extra` and 16 s unpacking the headers. The download was 25 s. No initrd was built twice.
+- [x] Re-run on the 22.04 VM and confirm `KERNEL-LPE: block check FAILED for: ksmbd` is gone (confirmed 2026-12-09: `ksmbd` is blocked with `alias ksmbd off` and the check passes). The cause was kmod 29 ignoring `install` for modules with softdeps (now handled with `alias ksmbd off`).
 
 ### Quality
 
-- [x] Unit tests for the step graph, `pick_user`, the `/dev/shm` helpers, `cmd`, argument parsing, `strip_params`, the initrd candidate paths, the module block check, the sysctl file name, apt simulation parsing, the upgrade target list and `write_file` (88 tests)
+- [x] Unit tests for the step graph, `pick_user`, the `/dev/shm` helpers, `cmd`, argument parsing, `strip_params`, the initrd candidate paths, the module block check, the sysctl file name, apt simulation parsing, the upgrade target list, `write_file`, the initramfs trigger hold and the dpkg log ordering check (95 tests)
 - [x] A CI workflow (clippy and rustdoc with warnings denied, tests, musl release build). `cargo fmt --check` is deliberately not part of it, see [CONTRIBUTING.md](CONTRIBUTING.md#before-you-commit).
 - [ ] More unit tests for the remaining pure logic: `host_of`, `is_fqdn`, baseline parsing and voting, `stomp_signs`
 - [ ] A VM or container based smoke test of `--no-apt --no-passwords`
