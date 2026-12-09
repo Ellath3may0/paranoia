@@ -127,6 +127,7 @@ One crate, split into a library and a thin binary. Modules are grouped into laye
 paranoia/
   Cargo.toml, .cargo/config.toml   musl, static
   build.sh                         release build and packaging
+  ci-docker.sh                     runs the CI checks in a Docker container
   packaging/                       postinst (prints a reminder), install.sh (runs a local binary)
   docs/                            architecture.md, megascript-comparison.md
   ROADMAP.md, CONTRIBUTING.md
