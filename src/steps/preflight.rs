@@ -74,7 +74,8 @@ fn pam_dirs() -> impl Iterator<Item = &'static str> { cf::PAM_DIRS.iter().copied
 
 /// Verifies installed [`crate::config::AUTH_PACKAGES`] (reinstalling tampered ones unless `--no-apt`), then
 /// checks that every `.so` named in `/etc/pam.d` exists and is package-owned and that the PAM module
-/// directories hold no unpackaged files (a trojaned `pam_unix.so` or extra module steals passwords).
+/// directories hold no unpackaged files (a trojaned `pam_unix.so` or extra module steals passwords). A
+/// module moved aside by a package's diversion is packaged; a local diversion of a module is reported.
 fn pam_and_login(c: &Ctx) {
     let have: HashSet<String> = pkg::installed().into_iter().collect();
     let auth: Vec<String> = cf::AUTH_PACKAGES.iter().filter(|p| have.contains(**p)).map(|s| s.to_string()).collect();
@@ -108,7 +109,14 @@ fn pam_and_login(c: &Ctx) {
             _ => c.finding(format!("PAM module referenced but not found: {m}")),
         }
     }
-    for d in pam_dirs() { for f in util::files_in(d) {
+    // a package's diversion of a module is legitimate (its moved-aside original counts as owned); a local
+    // one replaces a packaged module with whatever the admin, or an attacker, put there
+    let dirs: Vec<&str> = pam_dirs().collect();
+    let in_pam = |p: &str| dirs.iter().any(|d| Path::new(p).parent() == Some(Path::new(d)));
+    for d in pkg::diversions().into_iter().filter(|d| d.by.is_none() && (in_pam(&d.from) || in_pam(&d.to))) {
+        c.finding(format!("PAM module locally diverted (dpkg-divert --local): {} moved to {}, so {} is not the packaged file", d.from, d.to, d.from));
+    }
+    for d in &dirs { for f in util::files_in(d) {
         let s = f.to_string_lossy().into_owned();
         if !c.is_owned(&s) { c.finding(format!("unpackaged file in PAM module dir: {s}")); }
     } }

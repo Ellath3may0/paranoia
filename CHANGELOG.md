@@ -23,6 +23,7 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- A PAM module moved aside by a package's dpkg diversion was reported as an unpackaged file in the PAM module directory. Such moved-aside files now count as package-owned, and a local diversion (`dpkg-divert --local`) of a PAM module is reported instead, since it replaces the packaged module.
 - The `bootloader` step's live progress line went blank when its grub helper thread finished while `update-initramfs` was still running.
 - An immutable or append-only attribute that could not be cleared was not reported, so later writes to that path failed without explanation. The `immutable` step now lists such paths as a finding.
 - Package verification treated a missing or empty md5sums file as clean, so deleting it hid any tampering. Such a package is now reported (and reinstalled where the step reinstalls tampered packages) if it ships a regular file that is not a conffile. A stock Ubuntu 22.04 or 24.04 system has none.
