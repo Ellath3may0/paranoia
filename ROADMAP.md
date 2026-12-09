@@ -79,7 +79,7 @@ Ideas that were considered and rejected, so they are not re-litigated without ne
 | Idea | Why not |
 | ---- | ------- |
 | Run `permissions` and `audit` during the apt chain | `permissions` chowns and chmods the system and strips suid bits using the final package state, and `audit` relies on its ownership fixes. The saving was at most about 10 s. |
-| Rebuild grub and initramfs after the security upgrade | A rebuild after the upgrade regenerates every initrd (about two minutes) on the critical path. The new kernel's initrd is adopted into the baseline instead. |
+| Rebuild grub and initramfs after the security upgrade | A rebuild after the upgrade regenerates every initrd (about two minutes) on the critical path. The new kernel's initrd is adopted into the baseline instead, and the initramfs-tools trigger is held during the upgrade so no initrd is built twice. |
 | Parallelise package md5 verification further | `pkg::tampered` is already multithreaded. On a 2 vCPU VM the cost is one very large package, not a lack of threads. |
 | Prefetch the security upgrade's packages with `--download-only` | On the test VM the download was 25 s of a 234 s upgrade (148 MB at 6 MB/s). The rest is unpacking, the new kernel's initramfs (about 79 s) and service restarts, so prefetching saves almost nothing. |
 | Run the tool from the `.deb` `postinst` | dpkg holds the package lock for the whole script, so every apt step would wait on its own parent. |

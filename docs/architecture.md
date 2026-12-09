@@ -205,8 +205,14 @@ zero nanoseconds, ctime far ahead of mtime, mtime before birth time) forces the 
 The baseline is a small `key<TAB>hash` file stored as five copies in different places, each with the immutable
 bit set. On load the copies are cross-checked, the majority wins, and no majority means no baseline. An
 optional `--baseline-sha256` pin lets an administrator require that the stored baseline matches a fingerprint
-recorded off the machine. After a kernel upgrade, `steps::apt::upgrade` extends the baseline with the initrd
-that dpkg built.
+recorded off the machine. After the security upgrade, `steps::apt::upgrade` records the initrds built during it
+(new kernels, and images it rebuilt that matched the baseline before).
+
+During that upgrade, a new kernel builds its own initrd through its postinst.d hook. A `udev` or `kmod` update in
+the same run also activates the initramfs-tools trigger, which rebuilds the highest kernel that already has an
+initrd: the new one again, or the running kernel's. So the trigger is held for the apt call (`update_initramfs=no`
+appended to `update-initramfs.conf` and removed afterwards), and dpkg's log of the run decides whether the newest
+initrd still needs the one rebuild. The `bootloader` step removes a hold that an interrupted run left behind.
 
 Limits: root can rewrite all copies unless a fingerprint is pinned, the first baseline is trust-on-first-use,
 and the "initrd contents match the system" comparison is a heuristic that can false-positive.

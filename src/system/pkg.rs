@@ -87,13 +87,17 @@ fn md5_of(p: &str) -> Option<String> {
 }
 
 /// Locate the md5sums file of `pkg`: `<pkg>.md5sums`, else the multi-arch `<pkg>:<arch>.md5sums`.
-fn md5sums_path(pkg: &str) -> Option<String> {
-    let exact = format!("{INFO}/{pkg}.md5sums");
+fn md5sums_path(pkg: &str) -> Option<String> { info_path(pkg, "md5sums") }
+
+/// Locate one of dpkg's control files for an installed package (`ext` is `md5sums`, `postinst`, `triggers`, ...):
+/// `<pkg>.<ext>`, else the multi-arch `<pkg>:<arch>.<ext>`. `None` if the package has no such file.
+pub fn info_path(pkg: &str, ext: &str) -> Option<String> {
+    let exact = format!("{INFO}/{pkg}.{ext}");
     if std::path::Path::new(&exact).exists() { return Some(exact); }
-    let prefix = format!("{pkg}:");
+    let (prefix, suffix) = (format!("{pkg}:"), format!(".{ext}"));
     std::fs::read_dir(INFO).ok()?.flatten()
         .map(|e| e.file_name().to_string_lossy().into_owned())
-        .find(|n| n.starts_with(&prefix) && n.ends_with(".md5sums"))
+        .find(|n| n.starts_with(&prefix) && n.ends_with(&suffix))
         .map(|n| format!("{INFO}/{n}"))
 }
 
