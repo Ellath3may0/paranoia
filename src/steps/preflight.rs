@@ -9,7 +9,7 @@
 //! them and, if any exist, asks `Enter passwords anyway? [y/N]`; answering no makes the session print
 //! "Aborted before password entry." and exit, so credentials are never typed on a compromised box. Findings
 //! come from: `/etc/ld.so.preload` content or `LD_PRELOAD` in a process, foreign ptrace tracers, known
-//! tty-sniffer processes, `pam_tty_audit`, tampered/unpackaged/missing PAM modules and auth packages,
+//! tty-sniffer processes, `pam_tty_audit`, tampered/unpackaged PAM modules, missing required PAM modules, tampered auth packages,
 //! unowned kernel modules, modules hidden from `/proc/modules`, and PIDs hidden from `/proc`. Kernel taint
 //! flags and eBPF program counts only [`Ctx::warn`] and do not gate.
 //!
@@ -92,21 +92,23 @@ fn pam_and_login(c: &Ctx) {
             for p in pkg::tampered(&names) { c.finding(format!("STILL TAMPERED after reinstall: {} ({})", p.0, p.1.first().cloned().unwrap_or_default())); }
         }
     }
-    // every .so named in pam.d must exist and be packaged
-    let mut mods = std::collections::BTreeSet::new();
+    // every .so named in pam.d must be packaged; a missing one matters as much as PAM needs it
+    let mut mods: std::collections::BTreeMap<String, Need> = std::collections::BTreeMap::new();
     for f in util::files_in("/etc/pam.d") {
-        for l in util::read(&f.to_string_lossy()).lines() {
-            if l.trim_start().starts_with('#') { continue; }
-            for w in l.split(|ch: char| !(ch.is_ascii_alphanumeric() || "_./-".contains(ch))) {
-                if w.ends_with(".so") { mods.insert(w.to_string()); }
-            }
+        for (m, need) in pam_refs(&util::read(&f.to_string_lossy())) {
+            let e = mods.entry(m).or_insert(need);
+            *e = (*e).max(need);
         }
     }
-    for m in mods {
+    for (m, need) in mods {
         let path = if m.starts_with('/') { Some(m.clone()) } else { pam_dirs().map(|d| format!("{d}/{m}")).find(|p| Path::new(p).exists()) };
         match path {
             Some(p) if Path::new(&p).exists() => if !c.is_owned(&p) { c.finding(format!("unpackaged PAM module in use: {p}")); },
-            _ => c.finding(format!("PAM module referenced but not found: {m}")),
+            _ => match need {
+                Need::Required => c.finding(format!("PAM module referenced but not found: {m}")),
+                Need::Optional => c.warn(format!("PAM: optional module referenced but not found: {m}")),
+                Need::IfPresent => {}
+            },
         }
     }
     // a package's diversion of a module is legitimate (its moved-aside original counts as owned); a local
@@ -120,6 +122,33 @@ fn pam_and_login(c: &Ctx) {
         let s = f.to_string_lossy().into_owned();
         if !c.is_owned(&s) { c.finding(format!("unpackaged file in PAM module dir: {s}")); }
     } }
+}
+
+/// How much PAM needs a module it names, ordered from least to most.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Need {
+    /// The line starts with `-`: PAM skips it silently if the module is missing.
+    IfPresent,
+    /// The control is `optional`: a missing module is logged by PAM and otherwise ignored.
+    Optional,
+    /// Any other control: a missing module changes the result of the stack.
+    Required,
+}
+
+/// The `.so` modules a pam.d file names, each with how much that line needs it. Comment lines are skipped;
+/// `@include` lines name no module.
+fn pam_refs(text: &str) -> Vec<(String, Need)> {
+    let mut v = vec![];
+    for l in text.lines().map(str::trim_start) {
+        if l.starts_with('#') { continue; }
+        let need = if l.starts_with('-') { Need::IfPresent }
+            else if l.split_whitespace().nth(1) == Some("optional") { Need::Optional }
+            else { Need::Required };
+        for w in l.split(|ch: char| !(ch.is_ascii_alphanumeric() || "_./-".contains(ch))) {
+            if w.ends_with(".so") { v.push((w.to_string(), need)); }
+        }
+    }
+    v
 }
 
 /// Flags loaded kernel modules whose file is not package-owned, modules present in `/sys/module` but hidden
@@ -190,3 +219,19 @@ pub fn run(c: &Ctx) -> bool {
 
 /// Cheap subset for `--watch`: preload, ptrace, sniffers and hidden PIDs. No prompts, no package work.
 pub fn quick(c: &Ctx) { preload(c); ptrace(c); sniffers(c); hidden_pids(c); }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pam_lines_say_how_much_they_need_their_module() {
+        let t = "# session required pam_x.so\nauth\t[success=1 default=ignore]\tpam_unix.so nullok\nsession    optional   pam_lastlog.so\n-session\toptional\tpam_systemd.so\naccount required /lib/security/pam_abs.so\n@include common-auth\n";
+        assert_eq!(pam_refs(t), vec![
+            ("pam_unix.so".into(), Need::Required),
+            ("pam_lastlog.so".into(), Need::Optional),
+            ("pam_systemd.so".into(), Need::IfPresent),
+            ("/lib/security/pam_abs.so".into(), Need::Required),
+        ]);
+    }
+}
