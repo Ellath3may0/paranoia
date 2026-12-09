@@ -128,7 +128,7 @@ pub fn verify(pkg: &str) -> Vec<String> {
     bad
 }
 
-/// Parallel verify. Returns (package, first few bad files) for each failing package.
+/// Parallel verify. Returns (package, every bad file) for each failing package.
 ///
 /// Splits `pkgs` into one chunk per CPU and runs [`verify`] on scoped threads. The result is sorted by
 /// package name. Note the per-package list is the full [`verify`] output, not truncated here.

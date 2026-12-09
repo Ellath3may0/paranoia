@@ -80,10 +80,8 @@ impl Ctx {
     /// Rebuild the owned-path index (call after packages were installed or removed).
     ///
     /// Reads every `/var/lib/dpkg/info/*.list` (see [`crate::system::pkg::build_owned_index`]).
-    ///
-    /// # Panics
-    /// Panics if the index lock is poisoned.
-    pub fn reindex(&self) { *self.owned.write().unwrap() = Some(crate::system::pkg::build_owned_index()); }
+    /// A poisoned index lock is recovered, since the index is only ever replaced whole.
+    pub fn reindex(&self) { *self.owned.write().unwrap_or_else(|e| e.into_inner()) = Some(crate::system::pkg::build_owned_index()); }
     /// True if an installed package ships PATH (symlinks resolved, /usr merged).
     ///
     /// The path is canonicalised (falling back to the literal path) and `/usr` is stripped, so `/bin/ls` and
@@ -93,9 +91,9 @@ impl Ctx {
         let r = std::fs::canonicalize(p).unwrap_or_else(|_| PathBuf::from(p));
         let s = r.to_string_lossy();
         let s: &str = s.strip_prefix("/usr").unwrap_or(&*s);
-        if let Some(set) = self.owned.read().unwrap().as_ref() { return set.contains(s); }
+        if let Some(set) = self.owned.read().unwrap_or_else(|e| e.into_inner()).as_ref() { return set.contains(s); }
         self.reindex();
-        self.owned.read().unwrap().as_ref().is_some_and(|x| x.contains(s))
+        self.owned.read().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|x| x.contains(s))
     }
 }
 
