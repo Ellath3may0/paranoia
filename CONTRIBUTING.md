@@ -55,7 +55,9 @@ only ever shows work in progress.
   use `steps`, `engine` or `cli`.
 - Steps are plain functions: `fn(&Ctx) -> Result<(), String>`.
 - Never call a program with `std::process::Command` directly. Use `infra::cmd` so you get the absolute path,
-  the cleared environment, the timeout and the logging.
+  the cleared environment, the timeout and the logging. The one exception is `process::elevate`, which
+  `exec`s sudo or pkexec in place of the current process. There is no child to time out or log, and layer 0
+  cannot use `infra`.
 - Never trust `PATH`, the environment, or a file just because root can read it.
 - Anything that can wait on a daemon, a lock or the network needs an explicit timeout (`cmd::run_t`).
 - Write files that matter with `infra::util::write_file`, which clears immutable flags and renames atomically.

@@ -3,6 +3,11 @@
 //! Used by [`crate::cli::session`] when the effective uid is not 0. Only fixed absolute paths
 //! (`/usr/bin/sudo`, `/usr/bin/pkexec`) are used, and the child gets a cleared environment with only `TERM`
 //! passed on, so the caller's `PATH`, `LD_*` and similar variables cannot reach the root process.
+//!
+//! This is the one place that uses `std::process::Command` directly instead of [`crate::infra::cmd`]. `exec`
+//! replaces this process, so there is no child to time out or log. This module is in layer 0, which may not use
+//! `infra`. The safeguards `infra::cmd` would give (fixed absolute paths, a cleared environment) are applied here
+//! by hand.
 use std::{env, os::unix::{fs::PermissionsExt, process::CommandExt}, process::exit};
 
 /// Makes the binary executable, then re-executes it with the same `args` through sudo, falling back to pkexec.
