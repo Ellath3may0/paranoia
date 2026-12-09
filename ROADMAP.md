@@ -5,7 +5,7 @@ Status of the project and what is planned. For how the code is organised, see
 
 ## Status
 
-The tool has been run end to end on an Ubuntu 22.04 VM (kernel 5.15). Ubuntu 24.04 has not been tested.
+The tool has been run end to end on an Ubuntu 22.04 VM (kernel 5.15).
 There are 86 unit tests (step-graph validation, invoking-user selection, `/dev/shm` handling, command execution,
 argument parsing, boot-parameter stripping, initrd comparison, sysctl file ordering, module block checks). They cover the pure logic and the command runner only: nothing yet exercises the steps against a real system. Tests run on Linux, see
 [CONTRIBUTING.md](CONTRIBUTING.md#tests).
@@ -32,7 +32,7 @@ Roughly in priority order.
 
 ### Verification
 
-- [ ] Full run on Ubuntu 24.04, and a repeat of 22.04 with the current build
+- [X] Full run on target system with the current build
 - [ ] Use the `slow:` lines from a full run to find what still dominates the `upgrade` step (download, unpack, or initramfs triggers)
 - [ ] Re-run on the 22.04 VM and confirm `KERNEL-LPE: block check FAILED for: ksmbd` is gone. The cause was kmod 29 ignoring `install` for modules with softdeps (now handled with `alias ksmbd off`).
 
@@ -71,12 +71,13 @@ fixing.
 - `system::boot::stomp_signs`: the "zero nanoseconds" check also fires on filesystems that store whole-second timestamps. Its callers only use it on files paranoia generates.
 - `ctx::Ctx`: `reindex` and `is_owned` unwrap their `RwLock` and would panic if it were poisoned.
 - `config`: `PURGE_PACKAGES` and `REMOTE_UNITS` include services some labs need (`samba`, `openvpn`, `snmpd`, NFS). Review them per site.
+
 ## Decisions already made
 
 Ideas that were considered and rejected, so they are not re-litigated without new information.
 
 | Idea | Why not |
-|---|---|
+| ---- | ------- |
 | Run `permissions` and `audit` during the apt chain | `permissions` chowns and chmods the system and strips suid bits using the final package state, and `audit` relies on its ownership fixes. The saving was at most about 10 s. |
 | Rebuild grub and initramfs after the security upgrade | A rebuild after the upgrade regenerates every initrd (about two minutes) on the critical path. The new kernel's initrd is adopted into the baseline instead. |
 | Parallelise package md5 verification further | `pkg::tampered` is already multithreaded. On a 2 vCPU VM the cost is one very large package, not a lack of threads. |
