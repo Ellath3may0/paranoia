@@ -8,29 +8,30 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
-- CI runs the release build end to end (`--no-apt --no-passwords`) in throwaway Ubuntu 22.04 and 24.04 containers, and fails on a non-zero exit, a missing phase, report or log, or a panic (`ci/smoke-run.sh`, also run by `./ci-docker.sh`).
+- CI runs the release build end to end (`--no-apt --no-passwords`) in a throwaway Ubuntu 22.04 container, and fails on a non-zero exit, a missing phase, report or log, or a panic (`ci/smoke-run.sh`, also run by `./ci-docker.sh`).
 - Unit tests for baseline copy voting and the pin, and for the timestamp forgery checks.
 - After the security upgrade, `verbose.log` lists the longest pauses of the dpkg run as `dpkg-slow[upgrade]` lines, read from `/var/log/dpkg.log` (which package, which phase). The upgrade was 211 s one run and 442 s another with the same packages, and the single `apt-get` call could not say why.
 - When a module really is open, the `lpe` block check now also says whether it is loaded and which `modprobe.d` lines mention it (or that none do), so a failure explains itself.
 
 ### Changed
 
+- Ubuntu 22.04 is the only supported release. Ubuntu 24.04 is dropped from the docs and CI, and paranoia now warns at startup (and in the final report, as `RELEASE:`) when it runs on anything else.
 - Removed the list that was meant to skip kernel headers, `linux-modules-extra` and `linux-generic` in the security upgrade. It never took effect: upgrading `linux-image-generic` makes apt upgrade the pinned metapackages, which pulls the new headers and `modules-extra` in as dependencies (64 MB of the 148 MB download on the test VM). It also made the final report list those packages as "not applied" when they were. The 0.5.0 entry that claimed the skip is corrected.
 - `slow:` lines are now `slow[step]:` and show the apt verb and packages instead of the fixed option prefix.
 - `SCHED_SCORED` is now `SCORED_PACKAGES`, since both `purge` and `schedulers` use it.
 - `SCORED_SNAP_REGEX` is now `SCORED_SNAP_NAMES` (the values were always plain substrings).
 - Unit tests grew from 22 to 95.
-- The security upgrade builds each initrd once. When it installs a new kernel, it holds the initramfs-tools trigger for the apt call (`update_initramfs=no` in `update-initramfs.conf`, removed afterwards byte for byte). Before, a `udev` or `kmod` update in the same run activated the trigger, which on Ubuntu 22.04 and 24.04 rebuilt the running kernel's initrd for nothing. That also broke its baseline entry, so the next run warned about it and rebuilt every initrd. If a package that feeds the initramfs changed after the new kernel's initrd was built, `/var/log/dpkg.log` shows it and the newest initrd is rebuilt once. A hold left by an interrupted run is removed by the next `bootloader` step.
+- The security upgrade builds each initrd once. When it installs a new kernel, it holds the initramfs-tools trigger for the apt call (`update_initramfs=no` in `update-initramfs.conf`, removed afterwards byte for byte). Before, a `udev` or `kmod` update in the same run activated the trigger, which on Ubuntu 22.04 rebuilt the running kernel's initrd for nothing. That also broke its baseline entry, so the next run warned about it and rebuilt every initrd. If a package that feeds the initramfs changed after the new kernel's initrd was built, `/var/log/dpkg.log` shows it and the newest initrd is rebuilt once. A hold left by an interrupted run is removed by the next `bootloader` step.
 - Initrds that the security upgrade rebuilt in place are now recorded in the boot baseline, like new kernels' initrds already were, if they matched the baseline before the upgrade.
 
 ### Fixed
 
-- On Ubuntu 24.04 every run stopped at the pre-flight "Enter passwords anyway?" prompt, because `/etc/pam.d/login` names `pam_lastlog.so` and no 24.04 package ships it. A missing PAM module now gates only when its line requires it: a missing `optional` module is a warning, and a line starting with `-` (which PAM skips when the module is missing) is ignored. An unpackaged module that is present still gates.
+- A PAM module that was named in `/etc/pam.d` but not installed always stopped the run at the pre-flight "Enter passwords anyway?" prompt, even when its line is `optional` or starts with `-` (which PAM skips when the module is missing, as `runuser-l` does for `pam_systemd.so`). A missing PAM module now gates only when its line requires it: a missing `optional` module is a warning, and a line starting with `-` (which PAM skips when the module is missing) is ignored. An unpackaged module that is present still gates.
 - With `--no-passwords` (or a run resumed after phase 4) the `passwords` step warned "no password set" for both accounts. It now stays quiet. With no invoking user (no sudo, no login session) only root is prompted for, instead of a user with an empty name.
 - A PAM module moved aside by a package's dpkg diversion was reported as an unpackaged file in the PAM module directory. Such moved-aside files now count as package-owned, and a local diversion (`dpkg-divert --local`) of a PAM module is reported instead, since it replaces the packaged module.
 - The `bootloader` step's live progress line went blank when its grub helper thread finished while `update-initramfs` was still running.
 - An immutable or append-only attribute that could not be cleared was not reported, so later writes to that path failed without explanation. The `immutable` step now lists such paths as a finding.
-- Package verification treated a missing or empty md5sums file as clean, so deleting it hid any tampering. Such a package is now reported (and reinstalled where the step reinstalls tampered packages) if it ships a regular file that is not a conffile. A stock Ubuntu 22.04 or 24.04 system has none.
+- Package verification treated a missing or empty md5sums file as clean, so deleting it hid any tampering. Such a package is now reported (and reinstalled where the step reinstalls tampered packages) if it ships a regular file that is not a conffile. A stock Ubuntu 22.04 system has none.
 - The apt source check took the host from anywhere in the URL: `http://evil.example/x@archive.ubuntu.com/` counted as an Ubuntu mirror. `host_of` now reads the host from the authority only, and unwraps bracketed IPv6 addresses.
 - `Ctx::reindex` and `is_owned` recover a poisoned index lock instead of panicking.
 - When `apt purge snapd` failed, the `snap` step still held snapd and pinned it to priority -10, which blocked security updates for a snapd that was still installed. Now it warns and leaves both off.

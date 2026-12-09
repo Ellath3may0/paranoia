@@ -33,13 +33,11 @@ step "Smoke test" sh -c "$bin --version && $bin --list-phases >/dev/null"
 exit $fail
 ' || fail=1
 
-# a full --no-apt --no-passwords run on each supported release, in its own throwaway container
-for v in 22.04 24.04; do
-  echo "== Full run (Ubuntu $v, --no-apt --no-passwords)"
-  if docker run --rm -v "$here:/repo:ro" -v paranoia-target:/t:ro "ubuntu:$v" \
-       sh /repo/ci/smoke-run.sh /t/x86_64-unknown-linux-musl/release/paranoia >/dev/null 2>"$tmp" ; then echo "   ok"
-  else echo "   FAILED"; cat "$tmp"; fail=1; fi
-done
+# a full --no-apt --no-passwords run in a throwaway Ubuntu 22.04 container (the only supported release)
+echo "== Full run (Ubuntu 22.04, --no-apt --no-passwords)"
+if docker run --rm -v "$here:/repo:ro" -v paranoia-target:/t:ro ubuntu:22.04 \
+     sh /repo/ci/smoke-run.sh /t/x86_64-unknown-linux-musl/release/paranoia >/dev/null 2>"$tmp" ; then echo "   ok"
+else echo "   FAILED"; cat "$tmp"; fail=1; fi
 rm -f "$tmp"
 if [ $fail -eq 0 ]; then echo "All CI checks passed."; else echo "Some CI checks FAILED."; fi
 exit $fail

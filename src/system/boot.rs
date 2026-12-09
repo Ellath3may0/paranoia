@@ -422,7 +422,7 @@ impl Drop for TriggerHold<'_> {
 /// The kernel's own postinst.d hook builds its initrd with `update-initramfs -c`, not through the trigger.
 /// When a package such as `udev` or `kmod` is in the same run, it activates the trigger as well, which then
 /// rebuilds the highest kernel that already has an initrd: the new kernel a second time, or (when dpkg runs the
-/// trigger first, as on Ubuntu 22.04 and 24.04) the running kernel's initrd, which also breaks its baseline
+/// trigger first, as on Ubuntu 22.04) the running kernel's initrd, which also breaks its baseline
 /// entry and costs a rebuild of every image on the next run. [`finish_held_upgrade`] does the one rebuild that
 /// may still be needed. `None` (and a warning if writing failed) leaves the trigger alone.
 pub fn hold_initramfs_trigger(c: &Ctx) -> Option<TriggerHold<'_>> {
@@ -651,38 +651,18 @@ mod tests {
 2026-12-09 18:45:03 status installed linux-image-5.15.0-208-generic:amd64 5.15.0-208.218
 ";
 
-    /// The same run on Ubuntu 24.04 (dpkg configures the modules before udev there).
-    const HELD_24_04: &str = "\
-2026-12-09 18:45:43 upgrade udev:amd64 255.4-1ubuntu8.19 255.4-1ubuntu8.19
-2026-12-09 18:45:43 status unpacked udev:amd64 255.4-1ubuntu8.19
-2026-12-09 18:45:43 install linux-image-6.8.0-155-generic:amd64 <none> 6.8.0-155.155
-2026-12-09 18:45:43 status unpacked linux-image-6.8.0-155-generic:amd64 6.8.0-155.155
-2026-12-09 18:45:43 configure linux-modules-6.8.0-155-generic:amd64 6.8.0-155.155 <none>
-2026-12-09 18:45:44 status installed linux-modules-6.8.0-155-generic:amd64 6.8.0-155.155
-2026-12-09 18:45:44 configure udev:amd64 255.4-1ubuntu8.19 <none>
-2026-12-09 18:45:44 status half-configured udev:amd64 255.4-1ubuntu8.19
-2026-12-09 18:45:44 status installed udev:amd64 255.4-1ubuntu8.19
-2026-12-09 18:45:44 configure linux-image-6.8.0-155-generic:amd64 6.8.0-155.155 <none>
-2026-12-09 18:45:44 status installed linux-image-6.8.0-155-generic:amd64 6.8.0-155.155
-2026-12-09 18:45:44 trigproc initramfs-tools:all 0.142ubuntu25.8 <none>
-2026-12-09 18:45:44 status installed initramfs-tools:all 0.142ubuntu25.8
-2026-12-09 18:45:44 trigproc linux-image-6.8.0-155-generic:amd64 6.8.0-155.155 <none>
-2026-12-09 18:45:46 status installed linux-image-6.8.0-155-generic:amd64 6.8.0-155.155
-";
-
     fn udev(p: &str) -> bool { p == "udev" }
 
     #[test]
     fn an_initrd_built_after_udev_was_configured_is_fresh() {
         assert!(!initrd_may_be_stale(HELD_22_04, udev));
-        assert!(!initrd_may_be_stale(HELD_24_04, udev));
     }
 
     #[test]
     fn an_activator_changed_after_the_kernel_hook_makes_it_stale() {
         let late = format!("{HELD_22_04}2026-12-09 18:45:04 configure kmod:amd64 29-1ubuntu1 <none>\n");
         assert!(initrd_may_be_stale(&late, |p| p == "kmod"));
-        let removed = format!("{HELD_24_04}2026-12-09 18:45:47 remove cryptsetup-initramfs:all 2:2.7.0 <none>\n");
+        let removed = format!("{HELD_22_04}2026-12-09 18:45:04 remove cryptsetup-initramfs:all 2:2.4.3-1ubuntu1.2 <none>\n");
         assert!(initrd_may_be_stale(&removed, |p| p == "cryptsetup-initramfs"));
     }
 

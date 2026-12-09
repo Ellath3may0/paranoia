@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/Ellath3may0/paranoia/actions/workflows/ci.yml/badge.svg)](https://github.com/Ellath3may0/paranoia/actions/workflows/ci.yml)
 
-A Linux hardening, audit and cleanup tool for Ubuntu, written in Rust. It is a port of `megascript.sh` that fixes the weaknesses of the original: it does not trust `PATH`, it audits persistence mechanisms the script never looked at, and it ships as a single static binary. See [docs/megascript-comparison.md](docs/megascript-comparison.md) for the full list of differences.
+A Linux hardening, audit and cleanup tool for Ubuntu 22.04 (the only supported release), written in Rust. It is a port of `megascript.sh` that fixes the weaknesses of the original: it does not trust `PATH`, it audits persistence mechanisms the script never looked at, and it ships as a single static binary. See [docs/megascript-comparison.md](docs/megascript-comparison.md) for the full list of differences.
 
 > [!WARNING]
 > Paranoia changes networking, passwords, firewall rules, cron/timers, mounts and packages. Take a snapshot and run `sudo ./paranoia --no-apt --no-passwords` on a throwaway VM first. Do not first-run it on your only machine.
@@ -170,18 +170,7 @@ paranoia/
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Dev setup, branch and commit conventions, how to add a step. |
 ## Status
 
-The tool has been run end to end on an Ubuntu 22.04 VM. Ubuntu 24.04 is untested. There are unit tests for the pure logic, but nothing yet tests the steps against a real system. Plans and past decisions are in [ROADMAP.md](ROADMAP.md).
-
-
-The code compiles. It has not yet been run end to end.
-
-- [x] Port of every `megascript.sh` step
-- [x] Audits, persistence sweep, mount hardening, `--strict`, `--watch`
-- [x] Packaging (`.deb`, tarball, installer script, `--passwords-fd`)
-- [ ] Test on Ubuntu 22.04 and 24.04 VMs with `--no-apt`, then a full run
-- [ ] Persistent (non-temporary) kernel module blocking option
-- [ ] Extra sysctl knobs (`kexec_load_disabled`, `perf_event_paranoid`, `io_uring_disabled`, userns limits) and a post-apply verify
-- [ ] `--lock-etc` (`chattr +i /etc`), deliberately not automatic because it breaks apt and password changes
+Ubuntu 22.04 only. The tool has been run end to end on an Ubuntu 22.04 VM, and CI runs it (`--no-apt --no-passwords`) in an Ubuntu 22.04 container on every push. Plans and past decisions are in [ROADMAP.md](ROADMAP.md).
 
 ## License
 

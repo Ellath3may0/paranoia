@@ -31,7 +31,7 @@ the design:
 - **Be fast enough to rerun.** Expensive work is skipped when provably unnecessary.
 
 Non-goals: it is not a configuration-management tool, it does not manage anything after the run (except
-`--watch`), and it targets Ubuntu 22.04 and 24.04 only.
+`--watch`), and it supports Ubuntu 22.04 only (on any other release it warns at startup and carries on).
 
 ## Layers
 
@@ -237,7 +237,7 @@ own parent forever. Therefore:
 
 ## Known limits
 
-- It is only exercised on Ubuntu 22.04. 24.04 is untested. See the [roadmap](../ROADMAP.md).
+- It supports Ubuntu 22.04 only, with either kernel line (5.15, or the 6.8 HWE kernel). See the [roadmap](../ROADMAP.md).
 - Only the pure logic and the command runner have unit tests (step-graph validation, invoking-user selection,
   `/dev/shm` helpers, `cmd`, argument parsing, boot-parameter stripping). The
   system-facing code is hard to test without a VM, so most steps are verified by running them on a snapshot.
