@@ -62,7 +62,6 @@ Found by reading the code while documenting it. None of these has been seen to c
 fixing.
 
 - `steps::audit`: `authorized_keys` filter `uid == 0 || (login_shell && uid >= 1000) || login_shell` reduces to `uid == 0 || login_shell`.
-- `steps::apt::remove_snap`: returns `Err("scored snap kept")` before snapd is disabled, so the later cleanup is skipped. `nosnap.pref` is written even if `apt purge snapd` failed.
 - `steps::misc::memory_only`: runs `dpkg -S` once per suspect process, and kills unpackaged processes running from the temp directories. This is intended but aggressive.
 - `steps::preflight::pam_and_login`: reports legitimately diverted files in the PAM module directories as findings.
 - `infra::vlog::end`: a helper thread that calls `begin` and `end` with the same step name clears the main thread's live activity line.

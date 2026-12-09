@@ -36,7 +36,8 @@ fn snaps() -> Vec<String> {
 /// with `Err`, so a scored service is not destroyed. Otherwise all snaps are purged (apps first, then core
 /// snaps, then snapd, retrying up to 3 rounds), snapd units are disabled, `/snap/*` mounts are lazily
 /// unmounted, the package is purged and held, snap directories are deleted, and a pin file of priority -10
-/// stops apt reinstalling it. Services of migrated snaps are restarted. snapd is removed because snaps
+/// stops apt reinstalling it. If the purge fails, snapd is neither held nor pinned (that would only block its
+/// security updates). Services of migrated snaps are restarted. snapd is removed because snaps
 /// bypass dpkg ownership and apt hardening, and a snap daemon is a persistence vector.
 ///
 /// # Errors
@@ -76,11 +77,16 @@ pub fn remove_snap(c: &Ctx) -> Result<(), String> {
     mounts.sort(); mounts.reverse();
     for m in mounts { cmd::run("umount", &["-l", &m]); }
     pkg::apt(&["purge", "snapd"], 0);
-    cmd::run("apt-mark", &["hold", "snapd"]);
+    // a hold or a -10 pin on a snapd that is still installed would only block its security updates
+    let purged = !pkg::installed().iter().any(|p| p == "snapd");
+    if purged { cmd::run("apt-mark", &["hold", "snapd"]); }
+    else { c.warn("apt purge of snapd failed: it is not held or pinned, so it keeps getting security updates"); }
     let mut dirs: Vec<String> = ["/snap", "/var/snap", "/var/lib/snapd", "/var/cache/snapd", "/root/snap"].iter().map(|s| s.to_string()).collect();
     for e in fs::read_dir("/home").into_iter().flatten().flatten() { dirs.push(format!("{}/snap", e.path().display())); }
     for d in dirs { let _ = fs::remove_dir_all(&d); }
-    if let Err(e) = util::write_file("/etc/apt/preferences.d/nosnap.pref", "Package: snapd\nPin: release a=*\nPin-Priority: -10\n", 0o644) { c.warn(format!("could not write the snapd apt pin ({e}); apt may install snapd again")); }
+    if purged {
+        if let Err(e) = util::write_file("/etc/apt/preferences.d/nosnap.pref", "Package: snapd\nPin: release a=*\nPin-Priority: -10\n", 0o644) { c.warn(format!("could not write the snapd apt pin ({e}); apt may install snapd again")); }
+    }
     for s in &migrated { cmd::run("systemctl", &["restart", s]); }
     if cmd::find("snap").is_some() { c.warn("snap binary still present"); return Err("snap remains".into()); }
     Ok(())
