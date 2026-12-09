@@ -23,6 +23,7 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- `write_file` no longer leaves `<path>.mh.tmp` behind when a write, chmod or rename fails, and a rewritten file keeps its owner and group instead of becoming root's.
 - Packages on hold (`hold ok installed`) or marked for removal were treated as not installed, so a held critical package skipped its md5sums check, and a held remote-access tool or `snapd` went unnoticed. Any package whose files are installed now counts.
 - `packaging/install.sh` says how to pass `PARANOIA_BIN`: on the sudo command line (`sudo PARANOIA_BIN=/path/to/paranoia sh packaging/install.sh`). sudo resets the environment, so the documented way of exporting it first never worked. The script then reported "binary not found" and suggested setting the variable again.
 - `write_file` no longer follows a symlink planted at its predictable temp path (`<path>.mh.tmp`). Before, a link such as `/etc/fstab.mh.tmp -> /etc/shadow` made the tool overwrite and chmod the link's target with the new content, then rename the link over the real file. The temp entry is now unlinked and recreated with `O_EXCL | O_NOFOLLOW`, and its mode is set through the open file.
