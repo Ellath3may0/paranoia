@@ -23,6 +23,7 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- Package verification treated a missing or empty md5sums file as clean, so deleting it hid any tampering. Such a package is now reported (and reinstalled where the step reinstalls tampered packages) if it ships a regular file that is not a conffile. A stock Ubuntu 22.04 or 24.04 system has none.
 - The apt source check took the host from anywhere in the URL: `http://evil.example/x@archive.ubuntu.com/` counted as an Ubuntu mirror. `host_of` now reads the host from the authority only, and unwraps bracketed IPv6 addresses.
 - `Ctx::reindex` and `is_owned` recover a poisoned index lock instead of panicking.
 - When `apt purge snapd` failed, the `snap` step still held snapd and pinned it to priority -10, which blocked security updates for a snapd that was still installed. Now it warns and leaves both off.

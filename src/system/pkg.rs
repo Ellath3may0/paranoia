@@ -110,12 +110,14 @@ pub fn info_path(pkg: &str, ext: &str) -> Option<String> {
 
 /// Returns "changed /path" or "missing /path" lines. Conffiles are not in md5sums (same as `dpkg --verify` minus ' c ').
 ///
-/// Paths under `/usr/share/{doc,man,info,locale,lintian}/` are skipped. A package with no md5sums file (or an
-/// unreadable one) yields an empty list, i.e. it is treated as clean. A path that exists but cannot be read
-/// is reported as "changed".
+/// Paths under `/usr/share/{doc,man,info,locale,lintian}/` are skipped. A path that exists but cannot be read
+/// is reported as "changed". An md5sums file that cannot be read is reported as "unreadable". A missing or
+/// empty md5sums file is reported only if the package ships a regular file that is not a conffile (see
+/// `unverifiable`): dpkg writes md5sums for every such package, so deleting it would otherwise hide tampering.
 pub fn verify(pkg: &str) -> Vec<String> {
-    let Some(f) = md5sums_path(pkg) else { return vec![] };
-    let t = std::fs::read_to_string(f).unwrap_or_default();
+    let Some(f) = md5sums_path(pkg) else { return unverifiable(pkg) };
+    let Ok(t) = std::fs::read_to_string(&f) else { return vec![format!("unreadable {f}")] };
+    if t.trim().is_empty() { return unverifiable(pkg); }
     let mut bad = vec![];
     for l in t.lines() {
         let Some((hash, rel)) = l.split_once("  ") else { continue };
@@ -126,6 +128,22 @@ pub fn verify(pkg: &str) -> Vec<String> {
         if md5_of(&path).as_deref() != Some(hash) { bad.push(format!("changed {path}")); }
     }
     bad
+}
+
+/// Why `pkg`, which has no usable md5sums, cannot be verified: one "no md5sums" line naming a regular file it
+/// ships that is not a conffile, or nothing if it ships none (metapackages, conffile-only packages, or a
+/// package dpkg does not list).
+fn unverifiable(pkg: &str) -> Vec<String> {
+    let read = |ext| info_path(pkg, ext).and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
+    let is_file = |p: &str| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_file());
+    first_unverified_file(&read("list"), &read("conffiles"), is_file)
+        .map(|p| vec![format!("no md5sums for {p} (md5sums deleted or emptied?)")]).unwrap_or_default()
+}
+
+/// The first path of dpkg file list `list` that is not in `conffiles` and that `is_file` accepts.
+fn first_unverified_file<'a>(list: &'a str, conffiles: &str, is_file: impl Fn(&str) -> bool) -> Option<&'a str> {
+    let conf: std::collections::HashSet<&str> = conffiles.lines().filter_map(|l| l.split_whitespace().next()).collect(); // newer dpkg may append flags
+    list.lines().map(str::trim).find(|p| !p.is_empty() && !conf.contains(p) && is_file(p))
 }
 
 /// Parallel verify. Returns (package, every bad file) for each failing package.
@@ -380,6 +398,16 @@ pub fn prepare_apt(c: &crate::ctx::Ctx) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_package_without_md5sums_is_unverified_only_if_it_ships_a_plain_file() {
+        let list = "/.\n/etc\n/etc/foo.conf\n/usr/bin\n/usr/bin/foo\n";
+        let files = |p: &str| p == "/etc/foo.conf" || p == "/usr/bin/foo";
+        assert_eq!(first_unverified_file(list, "/etc/foo.conf\n", files), Some("/usr/bin/foo"));
+        assert_eq!(first_unverified_file("/.\n/etc\n/etc/foo.conf\n", "/etc/foo.conf remove-on-upgrade\n", files), None, "conffile-only package");
+        assert_eq!(first_unverified_file("/.\n/usr\n/usr/share\n", "", |_| false), None, "metapackage: directories only");
+        assert_eq!(first_unverified_file("", "", |_| true), None, "package dpkg does not list");
+    }
 
     #[test]
     fn held_and_deselected_packages_still_count_as_installed() {
