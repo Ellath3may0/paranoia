@@ -6,6 +6,19 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- After the security upgrade, `verbose.log` lists the longest pauses of the dpkg run as `dpkg-slow[upgrade]` lines, read from `/var/log/dpkg.log` (which package, which phase). The upgrade was 211 s one run and 442 s another with the same packages, and the single `apt-get` call could not say why.
+- When a module really is open, the `lpe` block check now also says whether it is loaded and which `modprobe.d` lines mention it (or that none do), so a failure explains itself.
+
+### Changed
+
+- Removed the list that was meant to skip kernel headers, `linux-modules-extra` and `linux-generic` in the security upgrade. It never took effect: upgrading `linux-image-generic` makes apt upgrade the pinned metapackages, which pulls the new headers and `modules-extra` in as dependencies (64 MB of the 148 MB download on the test VM). It also made the final report list those packages as "not applied" when they were. The 0.5.0 entry that claimed the skip is corrected.
+- `slow:` lines are now `slow[step]:` and show the apt verb and packages instead of the fixed option prefix.
+- `SCHED_SCORED` is now `SCORED_PACKAGES`, since both `purge` and `schedulers` use it.
+- `SCORED_SNAP_REGEX` is now `SCORED_SNAP_NAMES` (the values were always plain substrings).
+- Unit tests grew from 22 to 88.
+
 ### Fixed
 
 - `write_file` no longer follows a symlink planted at its predictable temp path (`<path>.mh.tmp`). Before, a link such as `/etc/fstab.mh.tmp -> /etc/shadow` made the tool overwrite and chmod the link's target with the new content, then rename the link over the real file. The temp entry is now unlinked and recreated with `O_EXCL | O_NOFOLLOW`, and its mode is set through the open file.
@@ -22,22 +35,10 @@ All notable changes to this project are recorded here. The format follows
 - The initrd inspection accepts busybox and klibc binaries. An untouched Ubuntu 22.04 initrd had 105 of 111 binaries reported as "do not match the system", on every run.
 - The kernel module block check accepts another tool's `install` rule for the same module instead of reporting "block check FAILED", and prints what `modprobe -n -v` said when a module really is open.
 - The final report ends with one baseline fingerprint, the last one written, instead of the run printing a fingerprint to record each time the baseline was written.
-
 - `purge` simulates both the package purge and `autoremove --purge` first and skips either one, with a warning, if it would also remove a scored/auth package. Other collateral removals (`ubuntu-minimal` goes with `telnet`) are reported. A failed simulation skips the run.
 - The collateral checks of `purge` and `schedulers` read `Purg` lines as well as `Remv` lines. `apt-get -s purge` and `autoremove --purge` print `Purg`, so the guard that `schedulers` already had never saw anything and could never block. If apt's summary says packages would be removed but none are recognised, the run is now skipped with a warning instead of being treated as safe.
-
 - `ksmbd` is now really blocked. kmod 29 (Ubuntu 22.04) ignores an `install` rule for a module that has `softdep` entries (`modprobe.d(5)`; kmod issue 446), and `ksmbd` has them, so `install ksmbd /bin/false` never stopped `modprobe ksmbd`. That was the one `block check FAILED` left on the VM, and it was true. Modules with softdeps now also get `alias <module> off`, which makes `modprobe` fail instead of loading them (checked against real kmod and the real `ksmbd.ko`), and the check recognises that as blocked.
-- After the security upgrade, `verbose.log` lists the longest pauses of the dpkg run as `dpkg-slow[upgrade]` lines, read from `/var/log/dpkg.log` (which package, which phase). The upgrade was 211 s one run and 442 s another with the same packages, and the single `apt-get` call could not say why.
-- When a module really is open, the `lpe` block check now also says whether it is loaded and which `modprobe.d` lines mention it (or that none do), so a failure explains itself.
 - apt output no longer shows `Unit packagekit.service is masked` after every install. That error came from apt's PackageKit hook hitting the runtime mask paranoia sets on purpose; only that one line is dropped.
-
-### Changed
-
-- Removed the list that was meant to skip kernel headers, `linux-modules-extra` and `linux-generic` in the security upgrade. It never took effect: upgrading `linux-image-generic` makes apt upgrade the pinned metapackages, which pulls the new headers and `modules-extra` in as dependencies (64 MB of the 148 MB download on the test VM). It also made the final report list those packages as "not applied" when they were. The 0.5.0 entry that claimed the skip is corrected.
-- `slow:` lines are now `slow[step]:` and show the apt verb and packages instead of the fixed option prefix.
-- `SCHED_SCORED` is now `SCORED_PACKAGES`, since both `purge` and `schedulers` use it.
-- `SCORED_SNAP_REGEX` is now `SCORED_SNAP_NAMES` (the values were always plain substrings).
-- Unit tests grew from 22 to 88.
 
 ## [0.5.0] - 2026-12-07
 
